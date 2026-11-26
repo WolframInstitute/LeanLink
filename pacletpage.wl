@@ -73,13 +73,25 @@ loadTypeTheory[] := With[{dir = Environment["TYPETHEORY_DIR"]},
 
 (* The pages build from docs/paclet/en with PacletPage's defaults, on as many parallel kernels as
    PACLETPAGE_PARALLEL says when it is set: a page that misses the cache loads its Mathlib environment in
-   a kernel of its own, several GB each, so a build sharing the machine sets a small count. *)
+   a kernel of its own, several GB each, so a build sharing the machine sets a small count.
+
+   The cache is the machine's, not the checkout's: LEANLINK_DOCS_CACHE, else LeanLink/Documentation in
+   the user's cache, beside the shim copies, so that a release, which starts in a checkout of its own,
+   starts from the pages and example results of the one before. Its keys leave out PacletInfo.wl's version
+   ("CacheVersion" -> False), since no page shows it: a release that changes nothing but the version
+   evaluates nothing again. They still have the checkout's path, which five of the paclet's definitions
+   hold ($PacletRoot and those made from it), so a page built in another directory is evaluated again.
+   PacletPage empties the cache's work directory when a build starts: build one at a time. *)
+
+$docsCacheDirectory = Replace[Environment["LEANLINK_DOCS_CACHE"], {dir_String /; dir =!= "" :> dir, _ :> FileNameJoin[{$CacheBaseDirectory, "LeanLink", "Documentation"}]}]
 
 $buildOptions = {
     "Source" -> $docsDir, "Parallel" -> Replace[
         Environment["PACLETPAGE_PARALLEL"],
         {count_String /; StringMatchQ[count, DigitCharacter..] && FromDigits[count] > 0 :> FromDigits[count], _ -> Automatic}
-    ]
+    ],
+    "CacheDirectory" -> $docsCacheDirectory,
+    "CacheVersion" -> False
 }
 
 (* A build is good when every page converted and no section reads a name that

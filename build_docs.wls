@@ -9,8 +9,11 @@
    name only an earlier section gave a value (see checkBuild in pacletpage.wl).
 
    A page is converted again only when its source or the paclet's Wolfram Language
-   code (PacletInfo.wl, Kernel/) has changed. The native shim is not part of that:
-   after rebuilding only the shim, pass --no-cache to evaluate every example again.
+   code it uses (Kernel/, PacletInfo.wl but for its version) has changed, or when it
+   is built in another directory. The native shim is not part of that: after
+   rebuilding only the shim, pass --no-cache to evaluate every example again. The
+   cache is the machine's and outlives the checkout (LEANLINK_DOCS_CACHE, else
+   LeanLink/Documentation under $CacheBaseDirectory; see pacletpage.wl).
 
    When every page is evaluated again, as after a change to Kernel/, the Mathlib pages
    load environments of several GB in each of PacletPage's parallel kernels, past 24 GB
