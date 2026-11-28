@@ -19,8 +19,9 @@
 #     sh pod_release.sh release <env file>    release.wls as wolframinstitute: the resource and the site
 #     sh pod_release.sh submit <env file>     submit.wls as nikm: the Paclet Repository
 #
-# setup, docs and dry-run need no account and run on the dev lane's slot (0); release and submit run on the
-# credentialed slot (1), one at a time, with DevOps told first. Their env file is on the Mac and holds the
+# Every step runs on slot 1 of wl-build34, first come first served with the pod's other long runs (DevOps,
+# 2026-11-28: slot 0 is the dev lanes'); tell DevOps when one starts and ends. setup, docs and dry-run need no
+# account; release and submit run one at a time, with DevOps told first. Their env file is on the Mac and holds the
 # line WOLFRAM_PASSWORD=<the account's password>, as the wolfram-cloud-account skill's env-password.wls writes it:
 # w15-slots.sh copies it to the pod only once the slot is held, w15 mounts it read-only and deletes it, and every
 # line of the run's output is redacted of it. Caps: 13 GB, 18000 s at most, the bridge network.
@@ -144,9 +145,9 @@ sync_tree() {
 case "${1:-}" in
 	inside) shift; inside "$@" ;;
 	sync) sync_tree ;;
-	setup) on_pod setup 0-0 18000 ;;
-	docs) on_pod docs 0-0 18000 ;;
-	dry-run) on_pod dry-run 0-0 3600 ;;
+	setup) on_pod setup 1-1 18000 ;;
+	docs) on_pod docs 1-1 18000 ;;
+	dry-run) on_pod dry-run 1-1 3600 ;;
 	release) on_pod release 1-1 7200 "${2:?usage: pod_release.sh release <env file>}" ;;
 	submit) on_pod submit 1-1 3600 "${2:?usage: pod_release.sh submit <env file>}" ;;
 	*) sed -n '2,30p' "$0"; exit 2 ;;
