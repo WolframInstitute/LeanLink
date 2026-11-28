@@ -18,6 +18,7 @@
 #     sh pod_release.sh dry-run               release.wls --dry-run
 #     sh pod_release.sh release <env file>    release.wls as wolframinstitute: the resource and the site
 #     sh pod_release.sh submit <env file>     submit.wls as nikm: the Paclet Repository
+#     sh pod_release.sh stop                  ends the queued or running step, here and on the pod
 #
 # Every step runs on slot 1 of wl-build34, first come first served with the pod's other long runs (DevOps,
 # 2026-11-28: slot 0 is the dev lanes'); tell DevOps when one starts and ends. setup, docs and dry-run need no
@@ -55,10 +56,10 @@ secret_password() {
 	export WOLFRAM_PASSWORD
 }
 
-# every line with the password in it, as <redacted>
+# every line with the password in it, as <redacted>, each line passed on as it comes: perl, since the image's awk
+# (mawk) reads a pipe a block at a time, which held a run's log back and lost it when the run was stopped
 redact() {
-	awk 'BEGIN { s = ENVIRON["WOLFRAM_PASSWORD"]; n = length(s) }
-		{ line = $0; out = ""; while (n > 0 && (i = index(line, s)) > 0) { out = out substr(line, 1, i - 1) "<redacted>"; line = substr(line, i + n) } print out line; fflush() }'
+	perl -pe 'BEGIN { $| = 1; $s = $ENV{WOLFRAM_PASSWORD} // "" } s/\Q$s\E/<redacted>/g if length $s'
 }
 
 step_setup() {
@@ -108,15 +109,48 @@ inside() {
 
 # ---------------------------------------------------------------- on the Mac
 
+# A run's processes go in a process group of their own, named in this file, so that stop ends all of them: a lockf
+# waiting for the slot outlived its killed parent and took the slot an hour later (2026-11-28)
+group_file=/tmp/pod_release-LeanLink-$pod.pgid
+
 # A step in the container on held slots of the pod: <step> <slots> <timeout> [env file]
 on_pod() {
 	command="cd ~/$dir && W15_SH=1 W15_MEM=13g W15_TIMEOUT=$3 W15_NETWORK=bridge ~/bin/w15 tree/pod_release.sh inside $1"
-	if [ -n "${4:-}" ]; then
-		[ -f "$4" ] || { echo "pod_release: no env file $4"; exit 2; }
-		W15_SLOTS_SECRET=$4 sh "$kp/w15-slots.sh" "$pod" "$2" LeanLink "$command"
-	else
-		env -u W15_SLOTS_SECRET sh "$kp/w15-slots.sh" "$pod" "$2" LeanLink "$command"
+	if [ -f "$group_file" ] && kill -0 -- "-$(cat "$group_file")" 2> /dev/null; then
+		echo "pod_release: a run is queued or running (process group $(cat "$group_file")); sh pod_release.sh stop ends it"
+		exit 2
 	fi
+	[ -z "${4:-}" ] || [ -f "$4" ] || { echo "pod_release: no env file $4"; exit 2; }
+	set -m
+	if [ -n "${4:-}" ]; then
+		W15_SLOTS_SECRET=$4 sh "$kp/w15-slots.sh" "$pod" "$2" LeanLink "$command" &
+	else
+		env -u W15_SLOTS_SECRET sh "$kp/w15-slots.sh" "$pod" "$2" LeanLink "$command" &
+	fi
+	job=$!
+	echo "$job" > "$group_file"
+	wait "$job"; status=$?
+	rm -f "$group_file"
+	return "$status"
+}
+
+# Ends the run: its process group here, w15's container on the pod that has the run's folder as /work (w15 deletes
+# the run's secret file when it ends), and a slot holder file the run left naming LeanLink and a process gone
+stop_run() {
+	if [ -f "$group_file" ]; then
+		group=$(cat "$group_file")
+		kill -TERM -- "-$group" 2> /dev/null; sleep 3; kill -KILL -- "-$group" 2> /dev/null
+		rm -f "$group_file"
+		echo "pod_release: ended process group $group"
+	else
+		echo "pod_release: no run recorded in $group_file"
+	fi
+	POD_HOST=$pod sh "$kp/pod.sh" "for c in \$(sudo docker ps -q --filter name=^w15-); do sudo docker inspect -f '{{.Name}} {{range .Mounts}}{{.Source}} {{end}}' \$c | grep -q \" \$HOME/$dir \" && sudo docker kill \$c > /dev/null && echo \"pod_release: killed the container \$c\"; done; ls ~/.w15-secret-* 2> /dev/null | sed 's/^/pod_release: a secret file is still on the pod (w15-slots deletes its own): /'"
+	for holder in /tmp/wk-pod*-lane.*.lock.holder; do
+		[ -f "$holder" ] || continue
+		read -r pid _ _ owner < "$holder"
+		[ "$owner" = LeanLink ] && ! kill -0 "$pid" 2> /dev/null && rm -f "$holder" && echo "pod_release: removed the stale $holder"
+	done
 }
 
 # HEAD's committed files, which are what is released, and the shims the Mac built: the documentation and the
@@ -150,5 +184,6 @@ case "${1:-}" in
 	dry-run) on_pod dry-run 1-1 3600 ;;
 	release) on_pod release 1-1 7200 "${2:?usage: pod_release.sh release <env file>}" ;;
 	submit) on_pod submit 1-1 3600 "${2:?usage: pod_release.sh submit <env file>}" ;;
-	*) sed -n '2,30p' "$0"; exit 2 ;;
+	stop) stop_run ;;
+	*) sed -n '2,32p' "$0"; exit 2 ;;
 esac
