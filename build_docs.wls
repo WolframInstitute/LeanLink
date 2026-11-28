@@ -17,8 +17,8 @@
 
    When every page is evaluated again, as after a change to Kernel/, the Mathlib pages
    load environments of several GB in each of PacletPage's parallel kernels, past 24 GB
-   in all. --per-page evaluates each page in a kernel of its own, one after another, into
-   the cache (each needs under 4 GB), then builds everything from the cache.
+   in all. --per-page builds and checks one notebook per kernel, including the
+   resource definition last, when all the files for its manifest are in place.
 
    With --no-cache as well, --per-page evaluates every page again.
 
@@ -33,28 +33,12 @@ Get[FileNameJoin[{DirectoryName[$InputFileName], "pacletpage.wl"}]]
 
 Print["PacletPage ", loadPacletPage[]]
 
-(* the pages, by file name, but the author notes and the definition, which the whole build makes *)
-documentationPages[] := Select[FileNameTake /@ FileNames["*.md", $docsDir, Infinity], Function[page, ! MemberQ[{"DOC_GUIDE.md", "ResourceDefinition.md"}, page]]]
-
-(* one page, evaluated in this kernel, into the cache: what --per-page runs for each page *)
-buildPage[page_String] := With[{result = WolframInstitute`PacletPage`BuildPacletDocumentation[$leanlinkDir, "Files" -> page, "Parallel" -> False, "Definition" -> None, Sequence @@ If[MemberQ[$ScriptCommandLine, "--no-cache"], {"UseCache" -> False}, {}], Sequence @@ $buildOptions]},
-    Print[page, ": ", If[AssociationQ[result], {Length[result["Evaluated"]], " evaluated, failed ", result["Failed"]}, result]];
-    If[! AssociationQ[result] || result["Failed"] =!= {}, Exit[1]]
-]
-
-Which[
-    MemberQ[$ScriptCommandLine, "--page"],
-        buildPage[First[Select[$ScriptCommandLine, StringEndsQ[".md"]]]]
+If[ MemberQ[$ScriptCommandLine, "--page"],
+    With[{page = First @ Select[$ScriptCommandLine, StringEndsQ[".md"]]},
+        buildAndCheck["Files" -> If[FileNameTake[page] === page, page, {page}], "Definition" -> If[FileNameTake[page] === "ResourceDefinition.md", $definitionFile, None], "Parallel" -> False]
+    ]
     ,
-    MemberQ[$ScriptCommandLine, "--per-page"],
-        Scan[
-            Function[page, Print[StringTrim[RunProcess[Join[{"wolframscript", "-file", $InputFileName, "--page", page}, Cases[$ScriptCommandLine, "--no-cache"]], "StandardOutput"]]]],
-            documentationPages[]
-        ];
-        buildDocumentation[True]
-    ,
-    True,
-        buildDocumentation[]
+    buildDocumentation[]
 ]
 
 Print["done"]

@@ -118,13 +118,29 @@ checkBuild[result_] := Block[{unevaluated},
     ]
 ]
 
-(* The documentation built, every example evaluated again when --no-cache is on
-   the command line, and checked: a bad build stops the script. The function is
-   named in full: this file is read before PacletPage is loaded. *)
+buildAndCheck[opts___Rule] := checkBuild[WolframInstitute`PacletPage`BuildPacletDocumentation[$leanlinkDir, opts, Sequence @@ $buildOptions, Sequence @@ If[MemberQ[$ScriptCommandLine, "--no-cache"], {"UseCache" -> False}, {}]]]
 
-buildDocumentation[] := buildDocumentation[! MemberQ[$ScriptCommandLine, "--no-cache"]]
+$definitionFile = FileNameJoin[{$docsDir, "ResourceDefinition.md"}]
 
-buildDocumentation[useCache_] := checkBuild[WolframInstitute`PacletPage`BuildPacletDocumentation[$leanlinkDir, Sequence @@ $buildOptions, Sequence @@ If[useCache, {}, {"UseCache" -> False}]]]
+runPageKernel[file_String] := Block[{result},
+    Print["Building ", FileNameTake[file]];
+    result = RunProcess[Join[{"wolframscript", "-f", FileNameJoin[{$repoDir, "build_docs.wls"}], "--page", file}, Cases[$ScriptCommandLine, "--no-cache"]]];
+    If[AssociationQ[result], Scan[Print, DeleteCases[StringTrim /@ Lookup[result, {"StandardOutput", "StandardError"}], ""]]];
+    If[ ! AssociationQ[result] || result["ExitCode"] =!= 0,
+        Print["FATAL: page kernel failed for ", file, " (", If[AssociationQ[result], result["ExitCode"], result], ")"];
+        Exit[1]
+    ]
+]
+
+(* Each worker writes its final notebook. PacletPage 0.3.107 can key the same page
+   differently in a whole build, so a final whole build would evaluate pages again.
+   The definition worker fills the file manifest after every other worker succeeds. *)
+buildDocumentation[] := If[ MemberQ[$ScriptCommandLine, "--per-page"],
+    Scan[runPageKernel, Select[FileNames["*.md", $docsDir, Infinity], FileNameTake[#] =!= "DOC_GUIDE.md" && # =!= $definitionFile&]];
+    runPageKernel[$definitionFile]
+    ,
+    buildAndCheck[]
+]
 
 (* At load the kernel links the Lean runtime (libleanshared and its siblings,
    about 160 MB) from the user's own toolchain next to each shim. Those links must

@@ -16,7 +16,8 @@
    first, as build_docs.wls does, so a page that would render unevaluated is
    never deployed. The Paclet Repository submission is separate: submit.wls.
 
-       wolframscript -file release.wls [--no-cache]   build, deploy and publish
+       wolframscript -file release.wls [--no-cache] [--per-page]   build, deploy and publish
+                                        --per-page builds and checks one notebook per kernel
        wolframscript -file release.wls --dry-run      build and check the documentation and the
                                         archive; deploy nothing
        wolframscript -file release.wls --republish    replace the deployed release of this same

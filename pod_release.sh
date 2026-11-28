@@ -99,9 +99,9 @@ step_docs() {
 	cd /work/tree && wolframscript -file build_docs.wls --per-page
 }
 
-step_dry_run() { cd /work/tree && wolframscript -file release.wls --dry-run; }
+step_dry_run() { cd /work/tree && wolframscript -f release.wls --per-page --dry-run; }
 
-step_release() { export WOLFRAM_ID=wolframinstitute@wolframinstitute.org; cd /work/tree && wolframscript -file release.wls; }
+step_release() { export WOLFRAM_ID=wolframinstitute@wolframinstitute.org; cd /work/tree && wolframscript -f release.wls --per-page; }
 
 step_submit() { export WOLFRAM_ID=nikm@wolfram.com; cd /work/tree && wolframscript -file submit.wls; }
 
