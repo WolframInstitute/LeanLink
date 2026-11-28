@@ -38,6 +38,9 @@ kp=${KERNEL_PODS:-$HOME/src/wolfram/kernel-pods}
 repo=$(cd "$(dirname "$0")" && pwd)
 pacletpage_resource=https://www.wolframcloud.com/obj/wolframinstitute/DeployedResources/Paclet/WolframInstitute/PacletPage
 typetheory_resource=https://www.wolframcloud.com/obj/wolframinstitute/DeployedResources/Paclet/WolframInstitute/TypeTheory
+# the converter's LaTeX and mermaid parser, which PacletPage declares (1.9.13+) and the image lacks: without it a page
+# converts with neither, and says so only in a message
+parser_resource=https://www.wolframcloud.com/obj/wolframinstitute/DeployedResources/Paclet/Wolfram/Parser
 
 # ---------------------------------------------------------------- in the container
 # The places that outlive the run, then the step, its output kept in logs/ and its exit status kept through tee.
@@ -72,6 +75,7 @@ step_setup() {
 Print["kernel: ", \$Version, "; user base: ", \$UserBaseDirectory];
 Print["PacletPage: ", PacletInstall[ResourceObject["$pacletpage_resource"]]["Version"]];
 Print["TypeTheory: ", PacletInstall[ResourceObject["$typetheory_resource"]]["Version"]];
+Print["Wolfram/Parser: ", PacletInstall[ResourceObject["$parser_resource"]]["Version"]];
 PacletDirectoryLoad["/work/tree/LeanLink"];
 Quiet[Needs["Wolfram\`LeanLink\`"]];
 Print["LeanLink: ", PacletObject["Wolfram/LeanLink"]["Version"], " from ", PacletObject["Wolfram/LeanLink"]["Location"]];
@@ -82,7 +86,10 @@ EOF
 	wolframscript -file /tmp/setup.wl
 }
 
-step_docs() { cd /work/tree && wolframscript -file build_docs.wls --per-page; }
+step_docs() {
+	wolframscript -code 'Print["Wolfram/Parser: ", StringRiffle[#["Version"] & /@ PacletFind["Wolfram/Parser"], ", "] /. "" -> "none (run setup)"]' || return 1
+	cd /work/tree && wolframscript -file build_docs.wls --per-page
+}
 
 step_dry_run() { cd /work/tree && wolframscript -file release.wls --dry-run; }
 
