@@ -20,19 +20,27 @@
 #     sh pod_release.sh submit <env file>     submit.wls as nikm: the Paclet Repository
 #     sh pod_release.sh stop                  ends the queued or running step, here and on the pod
 #
-# Every step runs on slot 1 of wl-build34, first come first served with the pod's other long runs (DevOps,
-# 2026-11-28: slot 0 is the dev lanes'); tell DevOps when one starts and ends. setup, docs and dry-run need no
-# account; release and submit run one at a time, with DevOps told first. Their env file is on the Mac and holds the
+# A step runs on the credentialed W15 slot of a pod, in w15-slots.sh's priority queue: wl-build34's slot 1 (the
+# default; its slot 0 is the dev lanes') or wl-build12's slot 0 (its slot 1 is the lander's), LEANLINK_POD=wl-build12.
+# Each pod keeps its own ~/LeanLink-release, so a release stays on one pod from docs to submit (release and submit
+# publish what docs and dry-run built there); a pod without the folder needs sync and setup first (about 5 minutes,
+# 11 GB), and its documentation cache starts empty. Tell DevOps when a step starts and ends. setup, docs and dry-run
+# need no account; release and submit run one at a time, one run per account across both slots, with DevOps told
+# first. Their env file is on the Mac and holds the
 # line WOLFRAM_PASSWORD=<the account's password>, as the wolfram-cloud-account skill's env-password.wls writes it:
 # w15-slots.sh copies it to the pod only once the slot is held, w15 mounts it read-only and deletes it, and every
 # line of the run's output is redacted of it. Caps: 13 GB, 18000 s at most, the bridge network.
 #
 #     sh pod_release.sh inside <step>          what the container runs, with W15_SH=1
 #
-# LEANLINK_POD (wl-build34), LEANLINK_POD_DIR (LeanLink-release) and KERNEL_PODS (~/src/wolfram/kernel-pods)
-# change where it runs.
+# LEANLINK_POD (wl-build34), LEANLINK_SLOTS (the pod's credentialed slot), LEANLINK_POD_DIR (LeanLink-release) and
+# KERNEL_PODS (~/src/wolfram/kernel-pods) change where it runs.
 set -u
 pod=${LEANLINK_POD:-wl-build34}
+case "$pod" in
+	wl-build12 | 10) slots=${LEANLINK_SLOTS:-0-0} ;;
+	*) slots=${LEANLINK_SLOTS:-1-1} ;;
+esac
 dir=${LEANLINK_POD_DIR:-LeanLink-release}
 kp=${KERNEL_PODS:-$HOME/src/wolfram/kernel-pods}
 repo=$(cd "$(dirname "$0")" && pwd)
@@ -186,11 +194,11 @@ sync_tree() {
 case "${1:-}" in
 	inside) shift; inside "$@" ;;
 	sync) sync_tree ;;
-	setup) on_pod setup 1-1 18000 ;;
-	docs) on_pod docs 1-1 18000 ;;
-	dry-run) on_pod dry-run 1-1 3600 ;;
-	release) on_pod release 1-1 7200 "${2:?usage: pod_release.sh release <env file>}" ;;
-	submit) on_pod submit 1-1 3600 "${2:?usage: pod_release.sh submit <env file>}" ;;
+	setup) on_pod setup "$slots" 18000 ;;
+	docs) on_pod docs "$slots" 18000 ;;
+	dry-run) on_pod dry-run "$slots" 3600 ;;
+	release) on_pod release "$slots" 7200 "${2:?usage: pod_release.sh release <env file>}" ;;
+	submit) on_pod submit "$slots" 3600 "${2:?usage: pod_release.sh submit <env file>}" ;;
 	stop) stop_run ;;
-	*) sed -n '2,32p' "$0"; exit 2 ;;
+	*) sed -n '2,37p' "$0"; exit 2 ;;
 esac
