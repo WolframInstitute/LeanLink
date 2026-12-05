@@ -87,6 +87,7 @@ Links: ["[Lean 4 (lean-lang.org)](https://lean-lang.org/)", "[Mathlib4 (GitHub)]
 ### The TypeTheory proof engine
 
 - [LeanToTypeTheory]() import Lean constants into the Wolfram Language proof engine [TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory), whose own kernel checks them again
+- [LeanTacticsToTypeTheory]() translate and replay supported Lean tactics in a TypeTheory proof state
 - [TypeTheoryToLean]() write a TypeTheory proof as Lean source, for Lean's kernel to check
 - [$LeanNotation]() whether terms imported from Lean are displayed in Wolfram Language notation
 

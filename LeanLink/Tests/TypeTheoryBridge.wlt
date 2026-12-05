@@ -639,4 +639,30 @@ VerificationTest[
     TestID -> "TypeTheoryToLean-Times-Power-and-Subtract-are-Lean's"
 ]
 
+If[ MemberQ[First /@ Options[TypeTheoryTheorem], "Tactics"],
+    VerificationTest[
+        Block[{lean, goal, tactics, proof, environment, source},
+            lean = LeanImportString["theorem authoredIdentity : forall (p : Prop), p -> p := by\n  intro p h\n  exact h\ntheorem termIdentity : True := True.intro"];
+            WithCleanup[
+                goal = TypeTheoryProof[ForAll[{Typed[p, TypeUniverse[0]]}, Implies[p, p]]];
+                tactics = LeanTacticsToTypeTheory[lean["authoredIdentity"], goal];
+                proof = Fold[Function[{state, step}, step[state]], goal, tactics];
+                environment = TypeTheoryEnvironment[{TypeTheoryTheorem[TacticExportIdentity, proof]}];
+                source = TypeTheoryToLean[environment, TacticExportIdentity, "ProofStyle" -> "Tactics", "LeanEnvironment" -> lean];
+                {
+                    environment[TacticExportIdentity]["Tactics"] === tactics,
+                    MatchQ[LeanTacticsToTypeTheory[lean["termIdentity"], goal], Failure["LeanTacticSource", _]],
+                    StringQ[source] && StringContainsQ[source, " := by\n  intro p h\n  exact h"]
+                }
+                ,
+                LeanFreeEnvironment[lean]
+            ]
+        ]
+        ,
+        {True, True, True}
+        ,
+        TestID -> "Lean-authored-tactics-replay-and-export-to-checked-Lean"
+    ]
+]
+
 EndTestSection[]

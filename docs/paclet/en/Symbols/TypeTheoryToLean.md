@@ -18,7 +18,7 @@ RelatedGuides: [LeanLink]
 
 ## Details & Options
 
-- The declarations are read back from the [WolframInstitute/TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory) environment exactly and written with every application explicit (`@f a b`) and every universe level given, so Lean fills in nothing.
+- By default the declarations are read back from the [WolframInstitute/TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory) environment exactly and written with every application explicit (`@f a b`) and every universe level given, so Lean fills in nothing.
 - A constant that came from Lean, through [LeanToTypeTheory](), keeps its Lean name and is not declared again.
 - TypeTheory's prelude constants that Lean has in `Init` are written as Lean's: `NonNegativeIntegers` is `Nat`, `Equal` is `Eq`, `And` is `And`, `Equivalent` is `Iff`, `Booleans` is `Bool`, the list type `{A}` is `List A`, `CartesianProductType` is `Prod` and `DisjointUnionType` is `Sum`, and their constructors and recursors likewise (the empty list `{}` is `List.nil` and `Prepend` is `List.cons`); the Booleans' constants `"true"`, `"false"`, `"not"`, `"and"` and `"or"` are `Bool.true`, `Bool.false`, `Bool.not`, `Bool.and` and `Bool.or`, with the same definitions. `Plus`, `Times`, `Power` and `Subtract` become `Nat.add`, `Nat.mul`, `Nat.pow` and `Nat.sub`, which compute the same on constructors, so a proof that does not depend on how they are defined checks in Lean too, and Lean's kernel computes them on large literals at once.
 - The prelude's axioms are Lean's: `"propositionalExtensionality"` is `propext`, `"functionExtensionality"` is `funext` and `"choice"` is `Classical.choice`, so a classical proof depends on Lean's own axioms and declares none.
@@ -26,6 +26,14 @@ RelatedGuides: [LeanLink]
 - Every other constant is declared under the namespace `TypeTheory`, as an `axiom`, a `noncomputable def`, a `theorem` or an `inductive`, and an opaque definition, declared with `"Opaque" -> True`, as a `noncomputable opaque`; a block of mutually inductive types is written as Lean's `mutual` block.
 - Compiling the source with [LeanImportString]() has Lean's kernel check every declaration, independently of TypeTheory's.
 - Lean's kernel follows the calculus of inductive constructions, the rules of TypeTheory's prelude. An environment whose rules have no Prop, such as TypeTheory's HoTT environment, or that has rewrite rules other than the quotient rules [LeanToTypeTheory]() adds, which are Lean's own, gives `Failure["UnsupportedRules", ...]`.
+
+- Tactic-style export supports recorded introductions, assumption, reflexivity, application, exact terms, and one induction on a natural number. Introduce the predecessor and induction hypothesis together at the start of the successor case. Declarations without recorded tactics use their proof terms.
+- Tactic-style export compiles the result in Lean and audits the generated theorems for `sorryAx`. A failed replay, unsupported tactic, or rejected proof returns a [Failure]().
+
+| Option | Default | Effect |
+|---|---|---|
+| <code>"ProofStyle"</code> | <code>"Terms"</code> | Use <code>"Tactics"</code> to render and verify supported recorded proofs. |
+| <code>"LeanEnvironment"</code> | <code>None</code> | Give a [LeanEnvironment]() whose imports the tactic-style recheck uses. |
 
 ## Basic Examples
 
