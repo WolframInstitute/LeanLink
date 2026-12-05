@@ -1,7 +1,7 @@
 BeginTestSection["TacticTrace"]
 
 VerificationTest[
-    Block[{directory = CreateDirectory[], file, output, invalid, source, trace, rows, apply, exact, rewrite, bytes, expression, invalidResult},
+    Block[{directory = CreateDirectory[], file, output, invalid, source, trace, rows, apply, exact, forward, reverse, atHypothesis, bytes, expression, equality, invalidResult},
         WithCleanup[
             file = FileNameJoin[{directory, "TraceFixture.lean"}];
             output = FileNameJoin[{directory, "trace.ndjson"}];
@@ -15,6 +15,10 @@ VerificationTest[
                     "  exact h",
                     "  assumption",
                     "theorem zeroAdd (n : Nat) : 0 + n = n := by rw [Nat.zero_add]",
+                    "theorem reverseArrow (n : Nat) : n = n := by rw [\[LeftArrow] Nat.zero_add n]",
+                    "theorem rewriteAt (n : Nat) (h : 0 + n = 0) : n = 0 := by",
+                    "  rw [Nat.zero_add] at h",
+                    "  exact h",
                     "end TraceFixture",
                     ""
                 }
@@ -27,9 +31,12 @@ VerificationTest[
             rows = ImportByteArray[ByteArray[ToCharacterCode[#, "UTF-8"]], "RawJSON"]& /@ Import[output, "Lines", CharacterEncoding -> "UTF-8"];
             apply = SelectFirst[rows, Lookup[#, "source"] === "apply And.intro"&];
             exact = SelectFirst[rows, Lookup[#, "source"] === "exact h"&];
-            rewrite = SelectFirst[rows, AssociationQ[Lookup[#, "rewriteRule"]]&];
+            forward = SelectFirst[rows, Lookup[#, "theorem"] === "TraceFixture.zeroAdd" && AssociationQ[#["rewriteRule"]]&];
+            reverse = SelectFirst[rows, Lookup[#, "theorem"] === "TraceFixture.reverseArrow" && AssociationQ[#["rewriteRule"]]&];
+            atHypothesis = SelectFirst[rows, Lookup[#, "theorem"] === "TraceFixture.rewriteAt" && AssociationQ[#["rewriteRule"]]&];
             bytes = ToCharacterCode[source, "UTF-8"];
             expression = BinaryDeserialize[ByteArray[FromDigits[#, 16]& /@ StringCases[exact["resolvedTerm"]["wxfHex"], Repeated[HexadecimalCharacter, {2}]]]];
+            equality = BinaryDeserialize[ByteArray[FromDigits[#, 16]& /@ StringCases[reverse["rewriteRule"]["equality"]["wxfHex"], Repeated[HexadecimalCharacter, {2}]]]];
             Export[file, "theorem unproved : False := by rfl\n", "Text", CharacterEncoding -> "UTF-8"];
             invalidResult = LeanTacticTrace[File[file], "TraceFixture", File[invalid]];
             {
@@ -47,7 +54,15 @@ VerificationTest[
                 ,
                 MatchQ[expression, Wolfram`LeanLink`Private`LeanShared[_List]]
                 ,
-                rewrite["rewriteRule"]["lemmaSource"] === "Nat.zero_add" && MemberQ[rewrite["resolvedTerm"]["constants"], "Nat.zero_add"]
+                forward["rewriteRule"]["reverse"] === False && forward["rewriteRule"]["lemmaSource"] === "Nat.zero_add" && forward["rewriteRule"]["equality"]["constants"] === {"Nat.zero_add"}
+                ,
+                reverse["rewriteRule"]["reverse"] === True
+                && reverse["rewriteRule"]["lemmaSource"] === "Nat.zero_add n"
+                && reverse["rewriteRule"]["equality"]["constants"] === {"Nat.zero_add"}
+                && MemberQ[reverse["resolvedTerm"]["constants"], "Eq.symm"]
+                && MatchQ[equality, Wolfram`LeanLink`Private`LeanShared[_List]]
+                ,
+                atHypothesis["rewriteRule"]["equality"] === Null && MemberQ[atHypothesis["resolvedTerm"]["constants"], "Nat.zero_add"]
                 ,
                 apply["commandSpan"]["startByte"] < apply["span"]["startByte"]
                 ,
@@ -58,7 +73,7 @@ VerificationTest[
         ]
     ]
     ,
-    {True, True, True, True, True, True, True, True, True}
+    {True, True, True, True, True, True, True, True, True, True, True}
     ,
     TestID -> "LeanTacticTrace-source-spans-and-resolved-goal-references"
 ]

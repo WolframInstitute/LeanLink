@@ -82,32 +82,59 @@ private def wxfHex (expr : Expr) : String := Id.run do
 private def rewriteRule? (stx : Syntax) : Option Syntax :=
   if stx.getKind == nullKind && stx[0].getKind == `Lean.Parser.Tactic.rwRule then some stx[0] else none
 
-private def rewriteRecord (ctx : ContextInfo) (stx : Syntax) : Json :=
-  match rewriteRule? stx with
+private def rewriteRecord (ctx : ContextInfo) (rule? : Option Syntax) (equality : Json) : Json :=
+  match rule? with
   | none => .null
   | some rule => Json.mkObj [
       ("reverse", toJson (!rule[0].isNone)), ("lemmaSpan", spanRecord rule[1]),
-      ("lemmaSource", (sourceRecord ctx.fileMap.source rule[1]).1)
+      ("lemmaSource", (sourceRecord ctx.fileMap.source rule[1]).1), ("equality", equality)
     ]
+
+private def expressionFields (expr : Expr) : List (String × Json) := [
+  ("wxfHex", toJson (wxfHex expr)),
+  ("constants", toJson (expr.getUsedConstants.map Name.toString)),
+  ("binders", toJson ((collectFVars {} expr).fvarIds.map (·.name.toString))),
+  ("metavariables", toJson ((expr.collectMVars {}).result.map (·.name.toString)))
+]
+
+private def constantArguments (expr : Expr) (name : Name) (arity : Nat) : Option (Array Expr) := do
+  let expr := expr.consumeMData
+  let .const head _ := expr.getAppFn.consumeMData | none
+  let args := expr.getAppArgs
+  guard (head == name && args.size == arity)
+  return args
+
+/-- Recognize a goal rewrite through congrArg with a recorded continuation. Unwrap the symmetry
+    introduced by a reverse rule so the equality follows the source lemma's orientation. -/
+private def rewriteEquality (expr : Expr) (reverse : Bool) (after : List MVarId) : Option Expr := do
+  let transport ← constantArguments expr `Eq.mpr 4
+  let .mvar premise := transport[3]!.consumeMData | none
+  guard (after.contains premise)
+  let proof := transport[2]!
+  let bridge := (constantArguments proof `id 2).map (·[1]!) |>.getD proof
+  let congruence ← constantArguments bridge `congrArg 6
+  let equality := congruence[5]!
+  if reverse then
+    let symmetry ← constantArguments equality `Eq.symm 4
+    return symmetry[3]!
+  else
+    return equality
 
 /-- The immediate assignment for exact/apply and a rewrite rule records the elaborated term, including
     inserted arguments. Instantiate solved metavariables while retaining IDs for open premises. -/
-private def resolvedTerm (ctx : ContextInfo) (info : TacticInfo) : IO Json := do
+private def resolvedTerms (ctx : ContextInfo) (info : TacticInfo) (rule? : Option Syntax) : IO (Json × Json) := do
   let kind := info.stx.getKind
-  if kind != `Lean.Parser.Tactic.exact && kind != `Lean.Parser.Tactic.apply && (rewriteRule? info.stx).isNone then return .null
-  let some goal := info.goalsBefore.head? | return .null
-  let some assigned := info.mctxAfter.getExprAssignmentCore? goal | return .null
-  let some decl := info.mctxBefore.findDecl? goal | return .null
+  if kind != `Lean.Parser.Tactic.exact && kind != `Lean.Parser.Tactic.apply && rule?.isNone then return (.null, .null)
+  let some goal := info.goalsBefore.head? | return (.null, .null)
+  let some assigned := info.mctxAfter.getExprAssignmentCore? goal | return (.null, .null)
+  let some decl := info.mctxBefore.findDecl? goal | return (.null, .null)
   let (expr, text) ← { ctx with mctx := info.mctxAfter }.runMetaM decl.lctx do
     Meta.withLCtx decl.lctx decl.localInstances do
       let expr ← instantiateMVars assigned
       return (expr, (← Meta.ppExpr expr).pretty)
-  return Json.mkObj [
-    ("goal", toJson goal.name.toString), ("text", toJson text), ("wxfHex", toJson (wxfHex expr)),
-    ("constants", toJson (expr.getUsedConstants.map Name.toString)),
-    ("binders", toJson ((collectFVars {} expr).fvarIds.map (·.name.toString))),
-    ("metavariables", toJson ((expr.collectMVars {}).result.map (·.name.toString)))
-  ]
+  let resolved := Json.mkObj ([("goal", toJson goal.name.toString), ("text", toJson text)] ++ expressionFields expr)
+  let equality := rule?.bind fun rule => rewriteEquality expr (!rule[0].isNone) info.goalsAfter
+  return (resolved, (equality.map (Json.mkObj ∘ expressionFields)).getD .null)
 
 private def theoremName (env : Environment) (decl : Option Name) : Option String := do
   let name ← decl
@@ -120,6 +147,8 @@ private def writeTactic (out : IO.FS.Handle) (env : Environment) (ctx : ContextI
   let (source, origin) := sourceRecord ctx.fileMap.source info.stx
   let before ← goalRecords ctx info.mctxBefore info.goalsBefore
   let after ← goalRecords ctx info.mctxAfter info.goalsAfter
+  let rule? := rewriteRule? info.stx
+  let (resolved, equality) ← resolvedTerms ctx info rule?
   out.putStrLn (Json.mkObj [
     ("record", toJson "tactic"), ("id", toJson id), ("parent", toJson parent),
     ("declaration", toJson (ctx.parentDecl?.map Name.toString)),
@@ -129,7 +158,7 @@ private def writeTactic (out : IO.FS.Handle) (env : Environment) (ctx : ContextI
     ("commandSpan", commandSpan),
     ("goalsBefore", toJson before), ("goalsAfter", toJson after),
     ("goalAssignments", toJson (assignmentRecords info.mctxAfter info.goalsBefore)),
-    ("resolvedTerm", ← resolvedTerm ctx info), ("rewriteRule", rewriteRecord ctx info.stx)
+    ("resolvedTerm", resolved), ("rewriteRule", rewriteRecord ctx rule? equality)
   ]).compress
 
 private partial def writeTree (out : IO.FS.Handle) (env : Environment) (nextId : IO.Ref Nat) (commandSpan : Json)
