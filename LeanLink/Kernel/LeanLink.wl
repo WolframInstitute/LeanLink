@@ -163,6 +163,8 @@ EndPackage[];
 
 Get[FileNameJoin[{DirectoryName[$InputFileName], "Lean.wl"}]];
 
+Get[FileNameJoin[{DirectoryName[$InputFileName], "TacticTrace.wl"}]];
+
 Get[FileNameJoin[{DirectoryName[$InputFileName], "ProofToLean.wl"}]];
 
 (* The bridge to WolframInstitute/TypeTheory: its entry points only; the rest loads on the first call *)

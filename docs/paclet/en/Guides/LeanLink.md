@@ -75,6 +75,7 @@ Links: ["[Lean 4 (lean-lang.org)](https://lean-lang.org/)", "[Mathlib4 (GitHub)]
 
 ### Interactive proofs
 
+- [LeanTacticTrace]() record a module’s tactic elaboration, source spans and goal states
 - [LeanVerify]() check a theorem's module in the kernel and audit its axiom dependencies
 - [LeanState]() open a theorem as a proof goal; holds `"Goals"`, `"Complete"`, `"GoalCount"`
 - [LeanTactic]() a tactic, applied as <code>[LeanTactic]()[*tac*][*state*]</code>

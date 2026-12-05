@@ -1,0 +1,27 @@
+---
+Template: Symbol
+Name: LeanTacticTrace
+Context: Wolfram`LeanLink`
+Paclet: Wolfram/LeanLink
+URI: Wolfram/LeanLink/ref/LeanTacticTrace
+Keywords: [Lean, elaboration, tactic, trace, InfoTree]
+SeeAlso: [LeanTactic, LeanTacticsToTypeTheory, LeanImport]
+RelatedGuides: [LeanLink]
+---
+
+## Usage
+
+<code>[LeanTacticTrace]()[[File]()[*source*], *module*, [File]()[*output*]]</code> elaborates a Lean module from source and returns the new file containing its tactic trace.
+
+## Details & Options
+
+- Give the module's qualified Lean name, such as `Mathlib.Data.Nat.Init`, and an output path whose parent directory exists.
+- Lean elaborates the source with the installed toolchain and the module's built dependencies. The trace is UTF-8 NDJSON with a schema header, one record per `TacticInfo` in tree traversal order, and a final record with the tactic count.
+- A tactic record carries the enclosing command range, declaration and theorem names when known, syntax kind, elaborator, and parent tactic ID. Spans are zero-based, half-open UTF-8 byte offsets. The `syntaxOrigin` field distinguishes original syntax, synthetic syntax, and missing source locations.
+- Before and after goals preserve order and use their respective metavariable contexts. IDs link the recorded goal assignments, including fresh metavariables introduced by a tactic. For `exact` and `apply`, the resolved assignment includes its rendered expression the referenced constants, local binders, and metavariables, and the shared Lean expression as hexadecimal WXF. Individual rewrite rules also include the lemma's source span and rewrite direction.
+- The trace includes composite wrappers and generated tactic nodes. It records elaboration in Lean.
+
+| Option | Default | Effect |
+|---|---|---|
+| <code>"ProjectDir"</code> | <code>Automatic</code> | The Lake project used to resolve built imports. The default uses the project containing the source. |
+| <code>"ModuleSetup"</code> | <code>None</code> | A [File]() containing Lean's module setup JSON, with the original build's imports and options. |
