@@ -120,21 +120,101 @@ private def rewriteEquality (expr : Expr) (reverse : Bool) (after : List MVarId)
   else
     return equality
 
-/-- The immediate assignment for exact/apply and a rewrite rule records the elaborated term, including
-    inserted arguments. Instantiate solved metavariables while retaining IDs for open premises. -/
-private def resolvedTerms (ctx : ContextInfo) (info : TacticInfo) (rule? : Option Syntax) : IO (Json × Json) := do
+private def isSimplification (kind : Name) : Bool :=
+  kind == `Lean.Parser.Tactic.simp || kind == `Lean.Parser.Tactic.simpAll ||
+    kind == `Lean.Parser.Tactic.simpa || kind == `Lean.Parser.Tactic.simpaUsingBang
+
+/-- Record the relation proof actually used for a cast or a closure by True. -/
+private def simplificationTransport (expr : Expr) : Option (Name × Expr × Option MVarId) := do
+  let expr := expr.consumeMData
+  match expr.getAppFn.consumeMData with
+  | .const head _ =>
+    if head == `of_eq_true then
+      let args ← constantArguments expr head 2
+      return (head, args[1]!, none)
+    guard (head == `Eq.mpr || head == `Eq.mp)
+    let args ← constantArguments expr head 4
+    let continuation := match args[3]!.consumeMData with
+      | .mvar id => some id
+      | _ => none
+    return (head, args[2]!, continuation)
+  | .mvar id =>
+    let arguments := expr.getAppArgs
+    guard (arguments.size == 1)
+    let cast ← constantArguments arguments[0]! `Eq.mp 4
+    return (`Eq.mp, cast[2]!, some id)
+  | _ => none
+
+/-- Inspect the proof's composition without inferring which rules the simplifier tried. Preserve
+    applications with other heads, including congruences whose proofs bind local variables. -/
+private def relationProofChildren (head : Name) (args : Array Expr) : Array Expr :=
+  match head, args.size with
+  | `Eq.trans, 6 => #[args[4]!, args[5]!]
+  | `Iff.trans, 5 => #[args[3]!, args[4]!]
+  | `congr, 8 => #[args[6]!, args[7]!]
+  | `congrArg, 6 => #[args[5]!]
+  | `congrFun, 6 | `congrFun', 6 => #[args[4]!]
+  | `Eq.symm, 4 => #[args[3]!]
+  | `propext, 3 | `Iff.symm, 3 => #[args[2]!]
+  | `id, 2 => #[args[1]!]
+  | _, _ => #[]
+
+private def simplificationEvidence (expr : Expr) (after : List MVarId) : MetaM Json := do
+  let some (transport, proof, pendingGoal) := simplificationTransport expr | return .null
+  -- The goal after simplifying a local hypothesis may be behind delayed assignments.
+  let continuation ← match pendingGoal with
+    | none => pure none
+    | some id => do
+      let linked ← Meta.getMVars (.mvar id)
+      pure <| match after.filter linked.contains with
+        | [goal] => some goal.name.toString
+        | _ => none
+  let mut pending := #[proof]
+  let mut seen : Std.HashSet Expr := {}
+  let mut leaves := #[]
+  while let some node := pending.back? do
+    pending := pending.pop
+    let node := node.consumeMData
+    if seen.contains node then continue
+    seen := seen.insert node
+    let args := node.getAppArgs
+    let head := node.getAppFn.consumeMData
+    let children := match head with
+      | .const name _ => relationProofChildren name args
+      | _ => #[]
+    if !children.isEmpty then
+      pending := pending ++ children.reverse
+    else
+      let mut proofArguments := #[]
+      for i in [:args.size] do
+        let arg := args[i]!
+        if !arg.hasExprMVar && (← Meta.isProof arg) then
+          proofArguments := proofArguments.push i
+      leaves := leaves.push (Json.mkObj (("proofArguments", toJson proofArguments) :: expressionFields node))
+  return Json.mkObj [
+    ("transport", toJson transport.toString),
+    ("continuation", toJson continuation),
+    ("proof", Json.mkObj (expressionFields proof)),
+    ("leaves", toJson leaves)
+  ]
+
+/-- Instantiate solved metavariables while retaining IDs for open premises. -/
+private def resolvedTerms (ctx : ContextInfo) (info : TacticInfo) (rule? : Option Syntax) : IO (Json × Json × Json) := do
   let kind := info.stx.getKind
-  if kind != `Lean.Parser.Tactic.exact && kind != `Lean.Parser.Tactic.apply && rule?.isNone then return (.null, .null)
-  let some goal := info.goalsBefore.head? | return (.null, .null)
-  let some assigned := info.mctxAfter.getExprAssignmentCore? goal | return (.null, .null)
-  let some decl := info.mctxBefore.findDecl? goal | return (.null, .null)
-  let (expr, text) ← { ctx with mctx := info.mctxAfter }.runMetaM decl.lctx do
+  let simp := isSimplification kind
+  if kind != `Lean.Parser.Tactic.exact && kind != `Lean.Parser.Tactic.apply && rule?.isNone && !simp then
+    return (.null, .null, .null)
+  let some goal := info.goalsBefore.head? | return (.null, .null, .null)
+  let some assigned := info.mctxAfter.getExprAssignmentCore? goal | return (.null, .null, .null)
+  let some decl := info.mctxBefore.findDecl? goal | return (.null, .null, .null)
+  let (expr, text, evidence) ← { ctx with mctx := info.mctxAfter }.runMetaM decl.lctx do
     Meta.withLCtx decl.lctx decl.localInstances do
       let expr ← instantiateMVars assigned
-      return (expr, (← Meta.ppExpr expr).pretty)
+      let evidence ← if simp then simplificationEvidence expr info.goalsAfter else pure .null
+      return (expr, (← Meta.ppExpr expr).pretty, evidence)
   let resolved := Json.mkObj ([("goal", toJson goal.name.toString), ("text", toJson text)] ++ expressionFields expr)
   let equality := rule?.bind fun rule => rewriteEquality expr (!rule[0].isNone) info.goalsAfter
-  return (resolved, (equality.map (Json.mkObj ∘ expressionFields)).getD .null)
+  return (resolved, (equality.map (Json.mkObj ∘ expressionFields)).getD .null, evidence)
 
 private def theoremName (env : Environment) (decl : Option Name) : Option String := do
   let name ← decl
@@ -148,7 +228,7 @@ private def writeTactic (out : IO.FS.Handle) (env : Environment) (ctx : ContextI
   let before ← goalRecords ctx info.mctxBefore info.goalsBefore
   let after ← goalRecords ctx info.mctxAfter info.goalsAfter
   let rule? := rewriteRule? info.stx
-  let (resolved, equality) ← resolvedTerms ctx info rule?
+  let (resolved, equality, evidence) ← resolvedTerms ctx info rule?
   out.putStrLn (Json.mkObj [
     ("record", toJson "tactic"), ("id", toJson id), ("parent", toJson parent),
     ("declaration", toJson (ctx.parentDecl?.map Name.toString)),
@@ -158,7 +238,7 @@ private def writeTactic (out : IO.FS.Handle) (env : Environment) (ctx : ContextI
     ("commandSpan", commandSpan),
     ("goalsBefore", toJson before), ("goalsAfter", toJson after),
     ("goalAssignments", toJson (assignmentRecords info.mctxAfter info.goalsBefore)),
-    ("resolvedTerm", resolved), ("rewriteRule", rewriteRecord ctx rule? equality)
+    ("resolvedTerm", resolved), ("rewriteRule", rewriteRecord ctx rule? equality), ("simpEvidence", evidence)
   ]).compress
 
 private partial def writeTree (out : IO.FS.Handle) (env : Environment) (nextId : IO.Ref Nat) (commandSpan : Json)

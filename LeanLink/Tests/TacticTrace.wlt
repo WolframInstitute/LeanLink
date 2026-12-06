@@ -78,4 +78,51 @@ VerificationTest[
     TestID -> "LeanTacticTrace-source-spans-and-resolved-goal-references"
 ]
 
+VerificationTest[
+    Block[{directory = CreateDirectory[], file, output, source, trace, rows, goal, local, closed, conditional, proof, sideConditionID},
+        WithCleanup[
+            file = FileNameJoin[{directory, "SimpFixture.lean"}];
+            output = FileNameJoin[{directory, "trace.ndjson"}];
+            source = StringRiffle[
+                {
+                    "theorem simpGoal (n : Nat) (h : n = 1) : 0 + n = 1 := by",
+                    "  simp only [Nat.zero_add]",
+                    "  exact h",
+                    "theorem simpLocal (n : Nat) (h : 0 + n = 1) : n = 1 := by",
+                    "  simp only [Nat.zero_add] at h",
+                    "  exact h",
+                    "theorem simpDischarge (n : Nat) (h : n = 0) : (if n = 0 then 7 else 9) = 7 := by",
+                    "  simp (disch := assumption) only [if_pos]",
+                    ""
+                }
+                ,
+                "\n"
+            ];
+            Export[file, source, "Text", CharacterEncoding -> "UTF-8"];
+            trace = LeanTacticTrace[File[file], "SimpFixture", File[output]];
+            If[trace =!= File[output], Return[trace, Block]];
+            rows = ImportByteArray[ByteArray[ToCharacterCode[#, "UTF-8"]], "RawJSON"]& /@ Import[output, "Lines", CharacterEncoding -> "UTF-8"];
+            rows = Select[rows, Lookup[#, "syntaxKind"] === "Lean.Parser.Tactic.simp"&];
+            goal = SelectFirst[rows, #["theorem"] === "simpGoal"&];
+            local = SelectFirst[rows, #["theorem"] === "simpLocal"&];
+            closed = SelectFirst[rows, #["theorem"] === "simpDischarge"&];
+            conditional = SelectFirst[closed["simpEvidence"]["leaves"], First[#["constants"]] === "if_pos"&];
+            proof = BinaryDeserialize[ByteArray[FromDigits[#, 16]& /@ StringCases[conditional["wxfHex"], Repeated[HexadecimalCharacter, {2}]]]];
+            sideConditionID = SelectFirst[First[closed["goalsBefore"]]["locals"], #["name"] === "h"&]["id"];
+            {
+                goal["simpEvidence"]["transport"] === "Eq.mpr" && goal["simpEvidence"]["continuation"] === First[goal["goalsAfter"]]["id"],
+                local["simpEvidence"]["transport"] === "Eq.mp" && local["simpEvidence"]["continuation"] === First[local["goalsAfter"]]["id"],
+                closed["simpEvidence"]["transport"] === "of_eq_true" && closed["simpEvidence"]["continuation"] === Null && closed["goalsAfter"] === {},
+                conditional["proofArguments"] === {2} && MatchQ[proof, Wolfram`LeanLink`Private`LeanShared[_List]] && Wolfram`LeanLink`Private`sharedExpression[proof][[1, 1, 1, 2]] === LeanFVar[sideConditionID]
+            }
+            ,
+            DeleteDirectory[directory, DeleteContents -> True]
+        ]
+    ]
+    ,
+    {True, True, True, True}
+    ,
+    TestID -> "LeanTacticTrace-simp-transports-and-conditional-proof-argument"
+]
+
 EndTestSection[]
