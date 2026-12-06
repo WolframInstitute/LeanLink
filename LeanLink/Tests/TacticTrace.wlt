@@ -79,7 +79,7 @@ VerificationTest[
 ]
 
 VerificationTest[
-    Block[{directory = CreateDirectory[], file, output, source, trace, rows, goal, local, closed, conditional, proof, sideConditionID},
+    Block[{directory = CreateDirectory[], file, output, source, trace, rows, goal, local, closed, conditional, proof, sideConditionID, localBefore, localAfter, saved},
         WithCleanup[
             file = FileNameJoin[{directory, "SimpFixture.lean"}];
             output = FileNameJoin[{directory, "trace.ndjson"}];
@@ -89,6 +89,7 @@ VerificationTest[
                     "  simp only [Nat.zero_add]",
                     "  exact h",
                     "theorem simpLocal (n : Nat) (h : 0 + n = 1) : n = 1 := by",
+                    "  let saved := n",
                     "  simp only [Nat.zero_add] at h",
                     "  exact h",
                     "theorem simpDischarge (n : Nat) (h : n = 0) : (if n = 0 then 7 else 9) = 7 := by",
@@ -109,20 +110,83 @@ VerificationTest[
             conditional = SelectFirst[closed["simpEvidence"]["leaves"], First[#["constants"]] === "if_pos"&];
             proof = BinaryDeserialize[ByteArray[FromDigits[#, 16]& /@ StringCases[conditional["wxfHex"], Repeated[HexadecimalCharacter, {2}]]]];
             sideConditionID = SelectFirst[First[closed["goalsBefore"]]["locals"], #["name"] === "h"&]["id"];
+            localBefore = First[local["goalsBefore"]];
+            localAfter = First[local["goalsAfter"]];
+            saved = SelectFirst[localBefore["locals"], #["name"] === "saved"&];
             {
-                goal["simpEvidence"]["transport"] === "Eq.mpr" && goal["simpEvidence"]["continuation"] === First[goal["goalsAfter"]]["id"],
-                local["simpEvidence"]["transport"] === "Eq.mp" && local["simpEvidence"]["continuation"] === First[local["goalsAfter"]]["id"],
-                closed["simpEvidence"]["transport"] === "of_eq_true" && closed["simpEvidence"]["continuation"] === Null && closed["goalsAfter"] === {},
+                goal["simpEvidence"]["transport"] === "Eq.mpr" && goal["simpEvidence"]["continuation"] === First[goal["goalsAfter"]]["id"]
+                ,
+                local["simpEvidence"]["transport"] === "Eq.mp" && local["simpEvidence"]["continuation"] === First[local["goalsAfter"]]["id"]
+                ,
+                closed["simpEvidence"]["transport"] === "of_eq_true" && closed["simpEvidence"]["continuation"] === Null && closed["goalsAfter"] === {}
+                ,
                 conditional["proofArguments"] === {2} && MatchQ[proof, Wolfram`LeanLink`Private`LeanShared[_List]] && Wolfram`LeanLink`Private`sharedExpression[proof][[1, 1, 1, 2]] === LeanFVar[sideConditionID]
+                ,
+                StringStartsQ[localBefore["targetWXFHex"], "383a"]
+                && localBefore["targetWXFHex"] === localAfter["targetWXFHex"]
+                && SelectFirst[localBefore["locals"], #["name"] === "h"&]["typeWXFHex"] =!= SelectFirst[localAfter["locals"], #["name"] === "h"&]["typeWXFHex"]
+                && StringStartsQ[saved["valueWXFHex"], "383a"]
             }
             ,
             DeleteDirectory[directory, DeleteContents -> True]
         ]
     ]
     ,
-    {True, True, True, True}
+    {True, True, True, True, True}
     ,
     TestID -> "LeanTacticTrace-simp-transports-and-conditional-proof-argument"
+]
+
+VerificationTest[
+    Block[{directory = CreateDirectory[], file, output, source, trace, rows, open, inline, split, successor, target},
+        WithCleanup[
+            file = FileNameJoin[{directory, "BranchFixture.lean"}];
+            output = FileNameJoin[{directory, "trace.ndjson"}];
+            source = StringRiffle[
+                {
+                    "theorem inductionOpen (n : Nat) : 0 + n = n := by",
+                    "  induction n",
+                    "  case zero => rfl",
+                    "  case succ n ih => exact congrArg Nat.succ ih",
+                    "theorem inductionInline (n : Nat) : 0 + n = n := by",
+                    "  induction n with",
+                    "  | succ n ih => exact congrArg Nat.succ ih",
+                    "  | zero => rfl",
+                    "theorem disjunctionCases (p q : Prop) (h : p \\/ q) : q \\/ p := by",
+                    "  cases h with",
+                    "  | inl hp => exact Or.inr hp",
+                    "  | inr hq => exact Or.inl hq",
+                    ""
+                }
+                ,
+                "\n"
+            ];
+            Export[file, source, "Text", CharacterEncoding -> "UTF-8"];
+            trace = LeanTacticTrace[File[file], "BranchFixture", File[output]];
+            If[trace =!= File[output], Return[trace, Block]];
+            rows = ImportByteArray[ByteArray[ToCharacterCode[#, "UTF-8"]], "RawJSON"]& /@ Import[output, "Lines", CharacterEncoding -> "UTF-8"];
+            rows = Select[rows, AssociationQ[Lookup[#, "elimination"]]&];
+            open = SelectFirst[rows, #["theorem"] === "inductionOpen"&];
+            inline = SelectFirst[rows, #["theorem"] === "inductionInline"&];
+            split = SelectFirst[rows, #["theorem"] === "disjunctionCases"&];
+            successor = First[inline["elimination"]["branches"]];
+            target = BinaryDeserialize[ByteArray[FromDigits[#, 16]& /@ StringCases[successor["targetWXFHex"], Repeated[HexadecimalCharacter, {2}]]]];
+            {
+                Lookup[open["elimination"]["branches"], "id"] === Lookup[open["goalsAfter"], "id"],
+                inline["goalsAfter"] === {} && Lookup[inline["elimination"]["branches"], "tag"] === {"succ", "zero"},
+                MatchQ[target, Wolfram`LeanLink`Private`LeanShared[_List]] && Take[Lookup[successor["locals"], "name"], -2] === {"n", "ih"},
+                MemberQ[inline["resolvedTerm"]["constants"], "Nat.recAux"] && FreeQ[inline["resolvedTerm"]["constants"], "congrArg"],
+                AllTrue[rows, Union[Flatten[Lookup[#["elimination"]["metavariableLinks"], "goals"]]] === Union[Lookup[#["elimination"]["branches"], "id"]]&],
+                Lookup[split["elimination"]["branches"], "tag"] === {"inl", "inr"} && AnyTrue[Lookup[split["elimination"]["metavariableLinks"], "goals"], Length[#] === 2&]
+            }
+            ,
+            DeleteDirectory[directory, DeleteContents -> True]
+        ]
+    ]
+    ,
+    {True, True, True, True, True, True}
+    ,
+    TestID -> "LeanTacticTrace-elimination-branches-and-delayed-goal-links"
 ]
 
 EndTestSection[]

@@ -5,27 +5,41 @@ open Lean Elab
 
 namespace LeanLink.TacticTrace
 
+private def hexDigit (n : UInt8) : UInt8 :=
+  if n < 10 then 48 + n else 87 + n
+
+private def wxfHex (expr : Expr) : String := Id.run do
+  let bytes := WXF.serialize (WXF.exprToSharedWXF expr)
+  let mut result := ByteArray.emptyWithCapacity (2 * bytes.size)
+  for byte in bytes do
+    result := (result.push (hexDigit (byte / 16))).push (hexDigit (byte % 16))
+  return String.fromUTF8! result
+
 private def binderKind : BinderInfo → String
   | .default => "explicit"
   | .implicit => "implicit"
   | .strictImplicit => "strictImplicit"
   | .instImplicit => "instanceImplicit"
 
-private def printExpr (term : Expr) : MetaM String := do
-  return (← Meta.ppExpr (← instantiateMVars term)).pretty
+private def goalExpressionFields (key : String) (term : Option Expr) (typed : Bool) : MetaM (List (String × Json)) := do
+  let term ← term.mapM instantiateMVars
+  let rendered ← term.mapM fun expr => do return (← Meta.ppExpr expr).pretty
+  let fields := [(key, toJson rendered)]
+  if typed then return fields ++ [(key ++ "WXFHex", toJson (term.map wxfHex))]
+  return fields
 
-private def localRecord (decl : LocalDecl) (instances : LocalInstances) : MetaM Json := do
-  let value ← decl.value?.mapM printExpr
-  return Json.mkObj [
+private def localRecord (decl : LocalDecl) (instances : LocalInstances) (typed : Bool) : MetaM Json := do
+  let type ← goalExpressionFields "type" (some decl.type) typed
+  let value ← goalExpressionFields "value" decl.value? typed
+  return Json.mkObj ([
     ("id", toJson decl.fvarId.name.toString),
     ("name", toJson decl.userName.toString),
     ("binderInfo", toJson (binderKind decl.binderInfo)),
-    ("instanceClass", toJson ((instances.find? (fun i => i.fvar.isFVarOf decl.fvarId)).map (·.className.toString))),
-    ("type", toJson (← printExpr decl.type)),
-    ("value", toJson value)
-  ]
+    ("instanceClass", toJson ((instances.find? (fun i => i.fvar.isFVarOf decl.fvarId)).map (·.className.toString)))
+  ] ++ type ++ value)
 
-private def goalRecords (ctx : ContextInfo) (mctx : MetavarContext) (goals : List MVarId) : IO (List Json) := do
+private def goalRecords (ctx : ContextInfo) (mctx : MetavarContext) (goals : List MVarId)
+    (includeWXF : MVarId → Bool := fun _ => false) : IO (List Json) := do
   if goals.isEmpty then return []
   { ctx with mctx }.runMetaM {} do
     goals.mapM fun goal => do
@@ -34,15 +48,16 @@ private def goalRecords (ctx : ContextInfo) (mctx : MetavarContext) (goals : Lis
       -- Keep the local IDs and bindings; sanitize display names as Lean's goal printer does.
       let lctx := Id.run (decl.lctx.sanitizeNames.run' { options := (← getOptions) })
       Meta.withLCtx lctx decl.localInstances do
+        let typed := includeWXF goal
         let mut locals := #[]
         for localDecl in lctx do
-          locals := locals.push (← localRecord localDecl decl.localInstances)
-        return Json.mkObj [
+          locals := locals.push (← localRecord localDecl decl.localInstances typed)
+        let target ← goalExpressionFields "target" (some decl.type) typed
+        return Json.mkObj ([
           ("id", toJson goal.name.toString),
           ("tag", toJson (if decl.userName.isAnonymous then none else some decl.userName.toString)),
-          ("target", toJson (← printExpr decl.type)),
           ("locals", toJson locals)
-        ]
+        ] ++ target)
 
 private def spanRecord (stx : Syntax) : Json :=
   match stx.getRange? with
@@ -67,16 +82,6 @@ private def assignmentRecords (mctx : MetavarContext) (before : List MVarId) : L
         | some delayed => ("delayed", #[delayed.mvarIdPending.name.toString])
         | none => ("unassigned", #[])
     Json.mkObj [("goal", toJson goal.name.toString), ("kind", toJson kind), ("metavariables", toJson pending)]
-
-private def hexDigit (n : UInt8) : UInt8 :=
-  if n < 10 then 48 + n else 87 + n
-
-private def wxfHex (expr : Expr) : String := Id.run do
-  let bytes := WXF.serialize (WXF.exprToSharedWXF expr)
-  let mut result := ByteArray.emptyWithCapacity (2 * bytes.size)
-  for byte in bytes do
-    result := (result.push (hexDigit (byte / 16))).push (hexDigit (byte % 16))
-  return String.fromUTF8! result
 
 /-- Lean wraps each executed rw/rewrite rule and its separator in a null node. -/
 private def rewriteRule? (stx : Syntax) : Option Syntax :=
@@ -159,15 +164,15 @@ private def relationProofChildren (head : Name) (args : Array Expr) : Array Expr
   | `id, 2 => #[args[1]!]
   | _, _ => #[]
 
-private def simplificationEvidence (expr : Expr) (after : List MVarId) : MetaM Json := do
-  let some (transport, proof, pendingGoal) := simplificationTransport expr | return .null
+private def simplificationEvidence (expr : Expr) (after : List MVarId) : MetaM (Json × Option MVarId) := do
+  let some (transport, proof, pendingGoal) := simplificationTransport expr | return (.null, none)
   -- The goal after simplifying a local hypothesis may be behind delayed assignments.
   let continuation ← match pendingGoal with
     | none => pure none
     | some id => do
       let linked ← Meta.getMVars (.mvar id)
       pure <| match after.filter linked.contains with
-        | [goal] => some goal.name.toString
+        | [goal] => some goal
         | _ => none
   let mut pending := #[proof]
   let mut seen : Std.HashSet Expr := {}
@@ -191,30 +196,99 @@ private def simplificationEvidence (expr : Expr) (after : List MVarId) : MetaM J
         if !arg.hasExprMVar && (← Meta.isProof arg) then
           proofArguments := proofArguments.push i
       leaves := leaves.push (Json.mkObj (("proofArguments", toJson proofArguments) :: expressionFields node))
-  return Json.mkObj [
+  return (Json.mkObj [
     ("transport", toJson transport.toString),
-    ("continuation", toJson continuation),
+    ("continuation", toJson (continuation.map (·.name.toString))),
     ("proof", Json.mkObj (expressionFields proof)),
     ("leaves", toJson leaves)
-  ]
+  ], continuation)
 
-/-- Instantiate solved metavariables while retaining IDs for open premises. -/
-private def resolvedTerms (ctx : ContextInfo) (info : TacticInfo) (rule? : Option Syntax) : IO (Json × Json × Json) := do
+private structure BranchGoal where
+  id : MVarId
+  mctx : MetavarContext
+
+private partial def immediateTactics : InfoTree → Array (TacticInfo × PersistentArray InfoTree)
+  | .context _ tree => immediateTactics tree
+  | .node (.ofTacticInfo info) children => #[(info, children)]
+  | .node _ children => children.toArray.flatMap immediateTactics
+  | .hole _ => #[]
+
+private def isElimination (kind : Name) : Bool :=
+  kind == `Lean.Parser.Tactic.induction || kind == `Lean.Parser.Tactic.cases ||
+    kind == `Lean.Parser.Tactic.funInduction || kind == `Lean.Parser.Tactic.funCases
+
+/-- Lean records open branches as after-goals. For inline alternatives the branch entry snapshots
+    are nested immediately inside the separate tactic-info node for the `with` header. -/
+private def branchGoals (info : TacticInfo) (children : PersistentArray InfoTree) : Option (List BranchGoal) := do
+  guard (isElimination info.stx.getKind)
+  if info.stx.getArgs.back?.any Syntax.isNone then
+    return (info.goalsAfter.filter fun goal => !info.goalsBefore.contains goal).map fun goal => ⟨goal, info.mctxAfter⟩
+  let start := info.stx[0].getAtomVal
+  let (_, alts) ← (children.toArray.flatMap immediateTactics).find? fun (header, _) =>
+    header.elaborator == info.elaborator && header.goalsBefore.head? == info.goalsBefore.head? &&
+      header.stx.getKind == nullKind && header.stx[0].getAtomVal == start
+  let branches := (alts.toArray.flatMap immediateTactics).toList.flatMap fun (alt, _) =>
+    if alt.elaborator == info.elaborator && alt.stx.getKind == nullKind && alt.stx[1].getAtomVal == "=>" then
+      alt.goalsBefore.map fun goal => { id := goal, mctx := alt.mctxBefore : BranchGoal }
+    else []
+  guard (!branches.isEmpty)
+  return branches
+
+private def branchLinks (expr : Expr) (branches : List BranchGoal) : MetaM (Option (Array Json)) := do
+  let links ← (expr.collectMVars {}).result.mapM fun mvar => do
+    let linked ← Meta.getMVars (.mvar mvar)
+    return (mvar, branches.filter fun branch => linked.contains branch.id)
+  if !branches.all (fun branch => links.any (fun (_, goals) => goals.any (·.id == branch.id))) then
+    return none
+  return some (links.map fun (mvar, goals) =>
+    Json.mkObj [
+      ("metavariable", toJson mvar.name.toString),
+      ("goals", toJson (goals.map (·.id.name.toString)))
+    ])
+
+private structure ResolvedTerms where
+  assignment : Json := .null
+  equality : Json := .null
+  simplification : Json := .null
+  continuation : Option MVarId := none
+  elimination : Json := .null
+
+/-- Instantiate solved metavariables while retaining IDs for open premises. Inline branch proofs
+    are left as holes so the assignment describes the elimination and its branch obligations. -/
+private def resolvedTerms (ctx : ContextInfo) (info : TacticInfo) (rule? : Option Syntax)
+    (branches? : Option (List BranchGoal)) : IO ResolvedTerms := do
   let kind := info.stx.getKind
   let simp := isSimplification kind
-  if kind != `Lean.Parser.Tactic.exact && kind != `Lean.Parser.Tactic.apply && rule?.isNone && !simp then
-    return (.null, .null, .null)
-  let some goal := info.goalsBefore.head? | return (.null, .null, .null)
-  let some assigned := info.mctxAfter.getExprAssignmentCore? goal | return (.null, .null, .null)
-  let some decl := info.mctxBefore.findDecl? goal | return (.null, .null, .null)
-  let (expr, text, evidence) ← { ctx with mctx := info.mctxAfter }.runMetaM decl.lctx do
+  if kind != `Lean.Parser.Tactic.exact && kind != `Lean.Parser.Tactic.apply && rule?.isNone && !simp && branches?.isNone then
+    return {}
+  let some goal := info.goalsBefore.head? | return {}
+  let some assigned := info.mctxAfter.getExprAssignmentCore? goal | return {}
+  let some decl := info.mctxBefore.findDecl? goal | return {}
+  let branches := branches?.getD []
+  let mctx := branches.foldl (fun (mctx : MetavarContext) branch =>
+    { mctx with eAssignment := mctx.eAssignment.erase branch.id, dAssignment := mctx.dAssignment.erase branch.id }
+  ) info.mctxAfter
+  let (expr, text, evidence, links) ← { ctx with mctx }.runMetaM decl.lctx do
     Meta.withLCtx decl.lctx decl.localInstances do
       let expr ← instantiateMVars assigned
-      let evidence ← if simp then simplificationEvidence expr info.goalsAfter else pure .null
-      return (expr, (← Meta.ppExpr expr).pretty, evidence)
+      let evidence ← if simp then simplificationEvidence expr info.goalsAfter else pure (.null, none)
+      let links ← if branches?.isSome then branchLinks expr branches else pure (some #[])
+      return (expr, (← Meta.ppExpr expr).pretty, evidence, links)
+  let some links := links | return {}
   let resolved := Json.mkObj ([("goal", toJson goal.name.toString), ("text", toJson text)] ++ expressionFields expr)
   let equality := rule?.bind fun rule => rewriteEquality expr (!rule[0].isNone) info.goalsAfter
-  return (resolved, (equality.map (Json.mkObj ∘ expressionFields)).getD .null, evidence)
+  let elimination ← if branches?.isSome then do
+    let before ← goalRecords ctx info.mctxBefore [goal] (includeWXF := fun _ => true)
+    let after ← branches.mapM fun branch => goalRecords ctx branch.mctx [branch.id] (includeWXF := fun _ => true)
+    pure (Json.mkObj [("before", before.head!), ("branches", toJson after.flatten), ("metavariableLinks", toJson links)])
+  else pure .null
+  return {
+    assignment := resolved
+    equality := (equality.map (Json.mkObj ∘ expressionFields)).getD .null
+    simplification := evidence.1
+    continuation := evidence.2
+    elimination
+  }
 
 private def theoremName (env : Environment) (decl : Option Name) : Option String := do
   let name ← decl
@@ -223,12 +297,13 @@ private def theoremName (env : Environment) (decl : Option Name) : Option String
   | _ => none
 
 private def writeTactic (out : IO.FS.Handle) (env : Environment) (ctx : ContextInfo) (info : TacticInfo)
-    (id : Nat) (parent : Option Nat) (commandSpan : Json) : IO Unit := do
+    (id : Nat) (parent : Option Nat) (commandSpan : Json) (children : PersistentArray InfoTree) : IO Unit := do
   let (source, origin) := sourceRecord ctx.fileMap.source info.stx
-  let before ← goalRecords ctx info.mctxBefore info.goalsBefore
-  let after ← goalRecords ctx info.mctxAfter info.goalsAfter
   let rule? := rewriteRule? info.stx
-  let (resolved, equality, evidence) ← resolvedTerms ctx info rule?
+  let terms ← resolvedTerms ctx info rule? (branchGoals info children)
+  let sourceGoal := if terms.continuation.isSome then info.goalsBefore.head? else none
+  let before ← goalRecords ctx info.mctxBefore info.goalsBefore (fun goal => sourceGoal == some goal)
+  let after ← goalRecords ctx info.mctxAfter info.goalsAfter (fun goal => terms.continuation == some goal)
   out.putStrLn (Json.mkObj [
     ("record", toJson "tactic"), ("id", toJson id), ("parent", toJson parent),
     ("declaration", toJson (ctx.parentDecl?.map Name.toString)),
@@ -238,7 +313,8 @@ private def writeTactic (out : IO.FS.Handle) (env : Environment) (ctx : ContextI
     ("commandSpan", commandSpan),
     ("goalsBefore", toJson before), ("goalsAfter", toJson after),
     ("goalAssignments", toJson (assignmentRecords info.mctxAfter info.goalsBefore)),
-    ("resolvedTerm", resolved), ("rewriteRule", rewriteRecord ctx rule? equality), ("simpEvidence", evidence)
+    ("resolvedTerm", terms.assignment), ("rewriteRule", rewriteRecord ctx rule? terms.equality),
+    ("simpEvidence", terms.simplification), ("elimination", terms.elimination)
   ]).compress
 
 private partial def writeTree (out : IO.FS.Handle) (env : Environment) (nextId : IO.Ref Nat) (commandSpan : Json)
@@ -249,7 +325,7 @@ private partial def writeTree (out : IO.FS.Handle) (env : Environment) (nextId :
     let mut childParent := parent
     if let (.ofTacticInfo tactic, some tacticCtx) := (info, ctx) then
       let id ← nextId.modifyGet fun n => (n, n + 1)
-      writeTactic out env tacticCtx tactic id parent commandSpan
+      writeTactic out env tacticCtx tactic id parent commandSpan children
       childParent := some id
     let childCtx := info.updateContext? ctx
     for child in children do
