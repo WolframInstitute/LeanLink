@@ -445,8 +445,10 @@ VerificationTest[
         source = LeanExportString[ProofToLean[FindEquationalProof[g[x, y] == g[y, x], ForAll[{p, q}, g[p, q] == g[q, p]]]]];
         imported = LeanImportString[source];
         WithCleanup[
-            {StringContainsQ[source, "axiom g : U"], MatchQ[imported, _LeanEnvironment] &&
-                Sort[imported["FinalGoal"]["Axioms"]] === Sort[{"U", "g"}] && MatchQ[imported["FinalGoal"]["KernelCheck"], _Success]},
+            {
+                StringContainsQ[source, "axiom g : U"],
+                MatchQ[imported, _LeanEnvironment] && Sort[imported["FinalGoal"]["Axioms"]] === Sort[{"U", "g"}] && MatchQ[imported["FinalGoal"]["KernelCheck"], _Success]
+            },
             If[MatchQ[imported, _LeanEnvironment], LeanFreeEnvironment[imported]]
         ]
     ]
@@ -692,8 +694,7 @@ VerificationTest[
         src = LeanExportString[env];
         rt = LeanImportString[src];
         WithCleanup[
-            MatchQ[rt, _LeanEnvironment] && StringFreeQ[src, "sorry"] && FreeQ[rt["FinalGoal"]["Axioms"], "sorryAx"] &&
-                MatchQ[rt["FinalGoal"]["KernelCheck"], _Success],
+            MatchQ[rt, _LeanEnvironment] && StringFreeQ[src, "sorry"] && FreeQ[rt["FinalGoal"]["Axioms"], "sorryAx"] && MatchQ[rt["FinalGoal"]["KernelCheck"], _Success],
             If[MatchQ[rt, _LeanEnvironment], LeanFreeEnvironment[rt]]
         ]
     ]
@@ -710,8 +711,7 @@ VerificationTest[
         env = ProofToLean[FindEquationalProof["DoubleNegation", "WolframAxioms"]];
         compiled = LeanImportString[LeanExportString[env]];
         WithCleanup[
-            MatchQ[compiled, _LeanEnvironment] && MatchQ[compiled["FinalGoal"]["KernelCheck"], _Success] &&
-                FreeQ[compiled["FinalGoal"]["Axioms"], "sorryAx"],
+            MatchQ[compiled, _LeanEnvironment] && MatchQ[compiled["FinalGoal"]["KernelCheck"], _Success] && FreeQ[compiled["FinalGoal"]["Axioms"], "sorryAx"],
             If[MatchQ[compiled, _LeanEnvironment], LeanFreeEnvironment[compiled]]
         ]
     ]

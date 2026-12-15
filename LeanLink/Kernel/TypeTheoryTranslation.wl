@@ -24,9 +24,13 @@ BeginPackage["Wolfram`LeanLink`", {"WolframInstitute`TypeTheory`"}];
 
 Begin["`Private`"];
 
-Clear[LeanToTypeTheory, TypeTheoryToLean, LeanTacticsToTypeTheory]
+Clear[LeanToTypeTheory, TypeTheoryToLean, LeanTacticsToTypeTheory, LeanTacticReplay]
 
 Get[FileNameJoin[{DirectoryName[$InputFileName], "TypeTheoryTactics.wl"}]]
+
+Get[FileNameJoin[{DirectoryName[$InputFileName], "TacticReplay.wl"}]]
+
+Get[FileNameJoin[{DirectoryName[$InputFileName], "TacticAssignments.wl"}]]
 
 (* === Failures === *)
 
@@ -40,9 +44,10 @@ catchBridgeFailure[expr_] := Catch[expr, $bridgeTag]
 (* From Lean                                                                    *)
 (* ============================================================================ *)
 
-Options[LeanToTypeTheory] = {"Environment" -> Automatic}
+Options[LeanToTypeTheory] = Join[{"ProofStyle" -> "Terms"}, Options[LeanTacticReplay]]
 
 LeanToTypeTheory[term : LeanTerm[data_Association], opts : OptionsPattern[]] := Block[{handle = Lookup[data, "_Handle", None]},
+    If[OptionValue["ProofStyle"] =!= "Terms" && IntegerQ[handle], Return[LeanToTypeTheory[LeanEnvironment[<|"_Handle" -> handle, data["Name"] -> term|>], data["Name"], opts], Block]];
     If[ IntegerQ[handle],
         importConstants[handle, {data["Name"]}, OptionValue["Environment"]],
         Failure["NoHandle", <|"MessageTemplate" -> "`1` was not imported from a Lean environment.", "MessageParameters" -> {data["Name"]}|>]
@@ -52,6 +57,10 @@ LeanToTypeTheory[term : LeanTerm[data_Association], opts : OptionsPattern[]] := 
 LeanToTypeTheory[env_LeanEnvironment, name_String, opts : OptionsPattern[]] := LeanToTypeTheory[env, {name}, opts]
 
 LeanToTypeTheory[env_LeanEnvironment, names : {__String}, opts : OptionsPattern[]] := Block[{handle = extractHandle[env], $environmentTerms = First[env]},
+    If[ OptionValue["ProofStyle"] === "Tactics",
+        Return[Replace[LeanTacticReplay[env, names, Sequence @@ FilterRules[{opts}, Options[LeanTacticReplay]]], result_Association :> result["Environment"]], Block]
+    ];
+    If[OptionValue["ProofStyle"] =!= "Terms", Return[Failure["InvalidProofStyle", <|"MessageTemplate" -> "Use \"Terms\" or \"Tactics\" for \"ProofStyle\"."|>], Block]];
     If[ IntegerQ[handle],
         importConstants[handle, names, OptionValue["Environment"]],
         Failure["NoHandle", <|"MessageTemplate" -> "The environment has no native Lean environment.", "MessageParameters" -> {}|>]
@@ -1020,6 +1029,8 @@ $coreTerms = None
 
 leanCoreNode[LeanBVar[index_Integer]] := coreHead["boundVariable"][index]
 
+leanCoreNode[LeanMVar[id_String]] /; AssociationQ[$replayHoles] && KeyExistsQ[$replayHoles, id] := Construct[coreHead["metavariable"], $replayHoles[id]]
+
 leanCoreNode[LeanSort[level_]] := coreHead["universeSort"][coreLevel[level]]
 
 leanCoreNode[LeanConst[name_String, levels_List]] := coreHead["constantReference"][HoldComplete @@ {constantName[name]}, coreLevel /@ levels]
@@ -1416,22 +1427,30 @@ $leanKeywords = {
 TypeTheoryToLean[environment_TypeTheoryEnvironment, name : Except[_List], opts : OptionsPattern[]] := TypeTheoryToLean[environment, {name}, opts]
 
 TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPattern[]] := catchBridgeFailure @ Block[{
-    declarations = Normal[environment],
-    prelude = TypeTheoryEnvironment["Prelude"],
+    declarations,
+    prelude,
     $environment = environment,
-    $typeTheoryLibraryNames = typeTheoryLibraryNames[],
+    $typeTheoryLibraryNames,
     $declarationIndex,
     $constructorOwners,
     $blockOwners,
     $leanClasses,
     $exportProofStyle = OptionValue["ProofStyle"],
+    $assignmentSyntax = False,
+    $exportProofStates = <||>,
     $preludeLeanNames = $preludeLeanNames,
     leanEnvironment = OptionValue["LeanEnvironment"],
     needed,
+    theorems,
+    verdict,
     source
 },
     If[! MemberQ[{"Terms", "Tactics"}, $exportProofStyle], bridgeFailure["InvalidProofStyle", "Use \"Terms\" or \"Tactics\" for \"ProofStyle\", not `1`.", {$exportProofStyle}]];
     If[! MatchQ[leanEnvironment, None | _LeanEnvironment], bridgeFailure["InvalidLeanEnvironment", "Give a LeanEnvironment or None for \"LeanEnvironment\".", {}]];
+    If[$exportProofStyle === "Tactics" && AnyTrue[names, replayedTheoremQ[environment, #]&], Return[exportReplayedTheorems[environment, names, leanEnvironment], Block]];
+    declarations = Normal[environment];
+    prelude = TypeTheoryEnvironment["Prelude"];
+    $typeTheoryLibraryNames = typeTheoryLibraryNames[];
     (* In a tactic proof Lean infers the implicit arguments of congrArg. Keep the
        explicit proof and its own argument order in the term exporter. *)
     If[ $exportProofStyle === "Tactics",
@@ -1458,13 +1477,28 @@ TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPa
             Function[key, KeyExistsQ[$preludeLeanNames, ownerKey[key]] && FreeQ[key, InductiveRecursor]]
         ]
     ];
-    source = StringRiffle[
-        Join[{"-- Generated by LeanLink's TypeTheoryToLean: TypeTheory declarations, for Lean's kernel to check."}, Function[key, declarationText[$declarationIndex[key]]] /@ needed],
-        "\n\n"
-    ] <> "\n";
-    If[$exportProofStyle === "Tactics" && needed =!= {}, verifyTacticExport[source, leanEnvironment, Select[needed, MatchQ[$declarationIndex[#], _TypeTheoryTheorem]&]]];
+    source = declarationSource[needed];
+    If[ $exportProofStyle === "Tactics" && needed =!= {},
+        theorems = Select[needed, MatchQ[$declarationIndex[#], _TypeTheoryTheorem]&];
+        verdict = catchBridgeFailure[verifyTacticExport[source, leanEnvironment, theorems]];
+        If[ MatchQ[verdict, Failure["LeanTacticSyntax", _]],
+            (* Lean can infer different implicit arguments for surface tactics.
+               Keep the individual assignments and write their arguments
+               explicitly. A failed axiom or kernel audit is always final. *)
+            $assignmentSyntax = True;
+            source = declarationSource[needed];
+            verifyTacticExport[source, leanEnvironment, theorems]
+            ,
+            If[FailureQ[verdict], Throw[verdict, $bridgeTag]]
+        ]
+    ];
     source
 ]
+
+declarationSource[needed_] := StringRiffle[
+    Join[{"-- Generated by LeanLink's TypeTheoryToLean: TypeTheory declarations, for Lean's kernel to check."}, Function[key, declarationText[$declarationIndex[key]]] /@ needed],
+    "\n\n"
+] <> "\n"
 
 (* Lean's kernel follows the calculus of inductive constructions, TypeTheory's rules with Prop. Without Prop
    a recursor eliminates a universe above Lean's and a theorem may state a type, and Lean has no rewrite
@@ -1664,7 +1698,7 @@ declarationText[TypeTheoryTheorem[name_, statement_, proof_, options___]] := Blo
     <> leanName[HoldComplete[name]]
     <> universeSuffix[]
     <> " : " <> leanText[statement, <||>]
-    <> If[tactics === {}, " :=\n  " <> leanText[proof, <||>], " := by\n" <> renderLeanTactics[HoldComplete[statement], tactics]]
+    <> If[tactics === {}, " :=\n  " <> leanText[proof, <||>], " := by\n" <> tacticScriptText[HoldComplete[name], tactics]]
 ]
 
 (* in its constructors' types the inductive type is a local of Lean's, named without universe levels, as

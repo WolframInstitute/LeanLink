@@ -2255,11 +2255,9 @@ LeanExportString[env_LeanEnvironment] /; KeyExistsQ[env[[1]], "_DeclOrder"] := B
                     If[! MatchQ[term, _LeanTerm], Continue[]];
                     With[{kind = Lookup[term[[1]], "Kind", "theorem"], typeExpr = Lookup[term[[1]], "_TypeExpr", None], tactic = Lookup[term[[1]], "_Tactic", None]},
                         If[typeExpr === None, Continue[]];
-                        If[KeyExistsQ[data, "_ProofObjectLinks"],
+                        If[ KeyExistsQ[data, "_ProofObjectLinks"],
                             With[{declaration = equationSource[name, typeExpr, tactic]},
-                                If[! StringQ[declaration],
-                                    Return[Failure["EquationalProof", <|"MessageTemplate" -> "The equation `1` has no matching tactic proof.", "MessageParameters" -> {name}|>], Block]
-                                ];
+                                If[! StringQ[declaration], Return[Failure["EquationalProof", <|"MessageTemplate" -> "The equation `1` has no matching tactic proof.", "MessageParameters" -> {name}|>], Block]];
                                 Sow[declaration]
                             ];
                             Continue[]
@@ -2281,9 +2279,7 @@ LeanExportString[env_LeanEnvironment] /; KeyExistsQ[env[[1]], "_DeclOrder"] := B
                                             None
                                     ]
                                 },
-                                    If[! StringQ[tacStr],
-                                        Return[Failure["MissingTacticProof", <|"MessageTemplate" -> "No tactic proof was supplied for `1`.", "MessageParameters" -> {name}|>], Block]
-                                    ];
+                                    If[! StringQ[tacStr], Return[Failure["MissingTacticProof", <|"MessageTemplate" -> "No tactic proof was supplied for `1`.", "MessageParameters" -> {name}|>], Block]];
                                     Sow["theorem " <> name <> " : " <> leanSource[typeExpr] <> " := by\n" <> tacStr <> "\n"]
                                 ]
                         ]
@@ -2594,13 +2590,24 @@ levelAtomSource[level_] := With[{source = levelSource[level]},
 
 LeanImportString[src_String, opts : OptionsPattern[LeanImport]] /; StringContainsQ[src, "\r"] := LeanImportString[StringReplace[src, {"\r\n" -> "\n", "\r" -> "\n"}], opts]
 
-LeanImportString[src_String, opts : OptionsPattern[LeanImport]] := Block[{tmpFile, modName, result},
-    modName = "LeanLinkTmp" <> ToString[$SessionID] <> "x" <> ToString[RandomInteger[10^6]];
-    tmpFile = FileNameJoin[{$TemporaryDirectory, modName <> ".lean"}];
-    Export[tmpFile, src, "Text", CharacterEncoding -> "UTF-8"];
-    result = LeanImport[tmpFile, opts];
-    (* Cleanup the .lean source -- olean kept for lazy queries; its text stays for "Source" *)
-    If[FileExistsQ[tmpFile], DeleteFile[tmpFile]];
+LeanImportString[src_String, opts : OptionsPattern[LeanImport]] :=(* Hygiene scopes, private declarations and macro elaborator names
+include the module name. Give identical source a stable module
+identity, while keeping each compilation in its own directory. *)importLeanText[src, {"LeanLinkTmp" <> Hash[src, "SHA256", "HexString"]}, opts]
+
+(* A proof exported from a module may mention private declarations or
+   generated helpers scoped to that module. Recompile a fresh copy under
+   the original module identity. Never reuse its already compiled olean. *)
+importLeanText[src_String, parts : {__String}, opts : OptionsPattern[LeanImport]] := Block[{directory = CreateDirectory[], tmpFile, modName = leanModuleName[parts], result},
+    WithCleanup[
+        tmpFile = FileNameJoin[Prepend[parts, directory]] <> ".lean";
+        If[Length[parts] > 1, CreateDirectory[DirectoryName[tmpFile], CreateIntermediateDirectories -> True]];
+        Export[tmpFile, src, "Text", CharacterEncoding -> "UTF-8"];
+        result = Block[{$leanImportRoot = directory, $leanTextModule = parts},
+            LeanImport[tmpFile, opts]
+        ]
+        ,
+        DeleteDirectory[directory, DeleteContents -> True]
+    ];
     With[{handle = If[MatchQ[result, _LeanEnvironment], Lookup[result[[1]], "_Handle", None], None]},
         If[IntegerQ[handle] && KeyExistsQ[$handleSource, handle], $handleSource[handle, "Texts"] = <|modName -> src|>]
     ];
@@ -2652,6 +2659,8 @@ LeanVerify[term_LeanTerm, OptionsPattern[]] := Block[{axioms, checked, kinds, li
    their module names, while it imports one of them *)
 
 $leanImportRoot = None
+
+$leanTextModule = None
 
 (* The root of a source file's module name: the nearest folder above it with a
    lakefile, or else its own folder *)
@@ -3089,10 +3098,11 @@ LeanImport[file_String, opts : OptionsPattern[]] /; FileExistsQ[file] && StringE
         ]
     ];
     (* Standalone file: compile via lean CLI subprocess *)
-    modName = leanModuleName[{FileBaseName[absFile]}];
+    modName = leanModuleName[Replace[$leanTextModule, None :> {FileBaseName[absFile]}]];
     (* a folder of its own: an environment loaded earlier from the same file may still read its olean *)
     tmpDir = CreateDirectory[FileNameJoin[{$TemporaryDirectory, "leanlink_" <> FileBaseName[absFile] <> "_" <> ToString[$SessionID] <> "_" <> CreateUUID[]}]];
-    oleanFile = FileNameJoin[{tmpDir, FileBaseName[absFile] <> ".olean"}];
+    oleanFile = FileNameJoin[Prepend[Replace[$leanTextModule, None :> {FileBaseName[absFile]}], tmpDir]] <> ".olean";
+    If[! DirectoryQ[DirectoryName[oleanFile]], CreateDirectory[DirectoryName[oleanFile], CreateIntermediateDirectories -> True]];
     (* Module names are relative to the root: the Lake project around the file, the
        folder a URL import downloads into, or else the file's own folder. *)
     rootDir = If[StringQ[$leanImportRoot], $leanImportRoot, leanFileRoot[absFile]];

@@ -59,6 +59,7 @@ PacletObject[
           "Wolfram`LeanLink`LeanSort",
           "Wolfram`LeanLink`LeanState",
           "Wolfram`LeanLink`LeanTactic",
+          "Wolfram`LeanLink`LeanTacticReplay",
           "Wolfram`LeanLink`LeanTacticTrace",
           "Wolfram`LeanLink`LeanTacticsToTypeTheory",
           "Wolfram`LeanLink`LeanTerm",

@@ -36,15 +36,24 @@ VerificationTest[Keys[LeanToTypeTheory[$lean, "Eq.symm"]], {"Eq", "Eq.refl", Ind
    information the bridge would otherwise read *)
 VerificationTest[
     With[{handle = Wolfram`LeanLink`Private`extractHandle[$lean]},
-        Block[
-            {
-                Wolfram`LeanLink`Private`$kinds = <||>, Wolfram`LeanLink`Private`$universes = <||>, Wolfram`LeanLink`Private`$inductives = <||>,
-                Wolfram`LeanLink`Private`$primaries = <||>, Wolfram`LeanLink`Private`$owners = <||>, Wolfram`LeanLink`Private`$used = <||>,
-                Wolfram`LeanLink`Private`$handle = handle, Wolfram`LeanLink`Private`$environmentTerms = First[$lean], shim, inductives, walked
-            },
+        Block[{
+            Wolfram`LeanLink`Private`$kinds = <||>,
+            Wolfram`LeanLink`Private`$universes = <||>,
+            Wolfram`LeanLink`Private`$inductives = <||>,
+            Wolfram`LeanLink`Private`$primaries = <||>,
+            Wolfram`LeanLink`Private`$owners = <||>,
+            Wolfram`LeanLink`Private`$used = <||>,
+            Wolfram`LeanLink`Private`$handle = handle,
+            Wolfram`LeanLink`Private`$environmentTerms = First[$lean],
+            shim,
+            inductives,
+            walked
+        },
             shim = Wolfram`LeanLink`Private`bridgeCone[{"Nat.zero_add", "List.foldl"}];
             inductives = Wolfram`LeanLink`Private`$inductives;
-            Wolfram`LeanLink`Private`$kinds = <||>; Wolfram`LeanLink`Private`$universes = <||>; Wolfram`LeanLink`Private`$inductives = <||>;
+            Wolfram`LeanLink`Private`$kinds = <||>;
+            Wolfram`LeanLink`Private`$universes = <||>;
+            Wolfram`LeanLink`Private`$inductives = <||>;
             walked = Wolfram`LeanLink`Private`coneOrder[{"Nat.zero_add", "List.foldl"}];
             {shim === walked, AllTrue[Keys[inductives], Function[name, inductives[name] === Wolfram`LeanLink`Private`readInductiveInformation[name]]]}
         ]
@@ -61,7 +70,9 @@ VerificationTest[
         Block[{Wolfram`LeanLink`Private`fieldsTableQ, Wolfram`LeanLink`Private`bridgeConeQ},
             Wolfram`LeanLink`Private`fieldsTableQ[] = False;
             Wolfram`LeanLink`Private`bridgeConeQ[] = False;
-            With[{fields = LeanToTypeTheory[$lean, "List.foldl_cons"]}, {Keys[table] === Keys[fields], First[table]["Records"] === First[fields]["Records"]}]
+            With[{fields = LeanToTypeTheory[$lean, "List.foldl_cons"]},
+                {Keys[table] === Keys[fields], First[table]["Records"] === First[fields]["Records"]}
+            ]
         ]
     ]
     ,
@@ -389,8 +400,10 @@ VerificationTest[
                 $prelude
                 ,
                 TypeTheoryTheorem[
-                    ListSelf,
-                    ForAll[{Typed[l, {NonNegativeIntegers}]}, l == l],
+                    ListSelf
+                    ,
+                    ForAll[{Typed[l, {NonNegativeIntegers}]}, l == l]
+                    ,
                     Function[{Typed[l, {NonNegativeIntegers}]},
                         InductiveRecursor[List][
                             Function[{Typed[k, {NonNegativeIntegers}]}, k == k],
@@ -400,7 +413,8 @@ VerificationTest[
                         ]
                     ]
                 ]
-            ],
+            ]
+            ,
             ListSelf
         ]
     },
@@ -423,7 +437,8 @@ VerificationTest[
                 MatchQ[LeanImportString[sequences], _LeanEnvironment],
                 First[LeanImportString[integers]["TypeTheory.integerAdditionCommutativity"]["KernelCheck"]]
             }
-        ],
+        ]
+        ,
         {True, True, "KernelChecked"}
     ]
     ,
@@ -518,11 +533,14 @@ VerificationTest[
     With[{pairs = CartesianProductType[NonNegativeIntegers, Booleans], unions = DisjointUnionType[NonNegativeIntegers, Booleans]},
         With[{
             environment = TypeTheoryEnvironment[
-                $prelude,
+                $prelude
+                ,
                 {
                     TypeTheoryTheorem[
-                        PairSelf,
-                        ForAll[{Typed[p, pairs]}, p == p],
+                        PairSelf
+                        ,
+                        ForAll[{Typed[p, pairs]}, p == p]
+                        ,
                         Function[{Typed[p, pairs]},
                             InductiveRecursor[CartesianProductType][
                                 Function[{Typed[q, pairs]}, q == q],
@@ -530,10 +548,13 @@ VerificationTest[
                                 p
                             ]
                         ]
-                    ],
+                    ]
+                    ,
                     TypeTheoryTheorem[
-                        UnionSelf,
-                        ForAll[{Typed[s, unions]}, s == s],
+                        UnionSelf
+                        ,
+                        ForAll[{Typed[s, unions]}, s == s]
+                        ,
                         Function[{Typed[s, unions]},
                             InductiveRecursor[DisjointUnionType][
                                 Function[{Typed[t, unions]}, t == t],
@@ -580,7 +601,11 @@ VerificationTest[
 ]
 
 VerificationTest[
-    Block[{$LeanNotation = False}, With[{text = $notationText[ToBoxes[$notationTerm]]}, AllTrue[{"HAdd.hAdd", "HMul.hMul", "HMod.hMod", "OfNat.ofNat", "Eq"}, StringContainsQ[text, #]&]]]
+    Block[{$LeanNotation = False},
+        With[{text = $notationText[ToBoxes[$notationTerm]]},
+            AllTrue[{"HAdd.hAdd", "HMul.hMul", "HMod.hMod", "OfNat.ofNat", "Eq"}, StringContainsQ[text, #]&]
+        ]
+    ]
     ,
     True
     ,
@@ -624,12 +649,21 @@ VerificationTest[
 
 VerificationTest[
     With[{
-        theorems = TypeTheoryToLean[$prelude, {"multiplicationCommutativity", "multiplicationAssociativity", "multiplicationDistributivityLeft", "powerAddition", "subtractionSuccessor", "subtractionSelf", "predecessorLessEqual"}],
-        large = TypeTheoryToLean[TypeTheoryEnvironment[$prelude, {TypeTheoryTheorem[LargeProduct, Subtract[2 ^ 64, 1] * 1000 == 18446744073709551615000, "equalityReflexivity"[18446744073709551615000]]}], LargeProduct]
+        theorems = TypeTheoryToLean[
+            $prelude,
+            {"multiplicationCommutativity", "multiplicationAssociativity", "multiplicationDistributivityLeft", "powerAddition", "subtractionSuccessor", "subtractionSelf", "predecessorLessEqual"}
+        ],
+        large = TypeTheoryToLean[
+            TypeTheoryEnvironment[$prelude, {TypeTheoryTheorem[LargeProduct, Subtract[2^64, 1] * 1000 == 18446744073709551615000, "equalityReflexivity"[18446744073709551615000]]}],
+            LargeProduct
+        ]
     },
         {
-            StringFreeQ[theorems <> large, "TypeTheory.Times" | "TypeTheory.Power" | "TypeTheory.Subtract" | "TypeTheory.NaturalNumberPredecessor"] && AllTrue[{"@Nat.mul", "@Nat.pow", "@Nat.sub", "@Nat.pred"}, StringContainsQ[theorems, #]&],
-            First[LeanImportString[theorems]["TypeTheory.multiplicationAssociativity"]["KernelCheck"]],
+            StringFreeQ[theorems <> large, "TypeTheory.Times" | "TypeTheory.Power" | "TypeTheory.Subtract" | "TypeTheory.NaturalNumberPredecessor"]
+            && AllTrue[{"@Nat.mul", "@Nat.pow", "@Nat.sub", "@Nat.pred"}, StringContainsQ[theorems, #]&]
+            ,
+            First[LeanImportString[theorems]["TypeTheory.multiplicationAssociativity"]["KernelCheck"]]
+            ,
             First[LeanImportString[large]["TypeTheory.LargeProduct"]["KernelCheck"]]
         }
     ]
@@ -718,6 +752,41 @@ VerificationTest[
 ]
 
 VerificationTest[
+    LeanTacticsToTypeTheory["by\n  intro n\n  induction n with\n  | succ k ih => exact congrArg Nat.succ ih\n  | zero => rfl", $zeroLeftGoal],
+    $zeroLeftSteps,
+    TestID -> "Lean-induction-checks-both-orders-of-the-explicit-branch-tags"
+]
+
+VerificationTest[
+    Block[{goal, script, proved, source},
+        goal = TypeTheoryProof[ForAll[{Typed[a, NonNegativeIntegers], Typed[b, NonNegativeIntegers]}, Implies[a == b, b == a]], $prelude];
+        script = LeanTacticsToTypeTheory["by intro a b h\nrw [← h]", goal];
+        proved = Fold[#2[#1]&, goal, script];
+        source = TypeTheoryToLean[TypeTheoryEnvironment[$prelude, {TypeTheoryTheorem[ReverseProof, proved]}], ReverseProof, "ProofStyle" -> "Tactics"];
+        {MatchQ[script, {_, TypeTheoryTactic["Rewrite", "h", "RightToLeft"]}], proved["Goals"], StringContainsQ[source, "rw [← h]"]}
+    ]
+    ,
+    {True, {}, True}
+    ,
+    TestID -> "Source-rewrite-preserves-the-direction-and-closing-reflexivity"
+]
+
+VerificationTest[
+    Block[{goal, script},
+        goal = TypeTheoryProof[ForAll[{Typed[a, NonNegativeIntegers], Typed[b, NonNegativeIntegers]}, Implies[a == b, And[b == a, b == b]]], $prelude];
+        script = LeanTacticsToTypeTheory["by intro a b h\nconstructor\nrw [← h]\nrfl", goal];
+        {
+            MatchQ[script, {_, TypeTheoryTactic["Constructor"], TypeTheoryTactic["Rewrite", "h", "RightToLeft"], TypeTheoryTactic["Reflexivity"]}],
+            MatchQ[LeanTacticsToTypeTheory["by intro a b h\nconstructor\nrw [← h, ← h]", goal], Failure["UnsupportedLeanTactic", _]]
+        }
+    ]
+    ,
+    {True, True}
+    ,
+    TestID -> "A-rewrite-that-closes-one-goal-leaves-the-next-goal-alone"
+]
+
+VerificationTest[
     AllTrue[
         {
             "case succ k ih => rfl\ncase zero => exact congrArg Nat.succ ih",
@@ -734,7 +803,7 @@ VerificationTest[
     ,
     True
     ,
-    TestID -> "Lean-induction-rejects-missing-misordered-and-unsupported-branches"
+    TestID -> "Lean-induction-rejects-missing-mislabelled-and-unsupported-branches"
 ]
 
 VerificationTest[
@@ -755,7 +824,7 @@ VerificationTest[
 
 If[ MemberQ[First /@ Options[TypeTheoryTheorem], "Tactics"],
     VerificationTest[
-        With[{env = TypeTheoryEnvironment[$prelude, {TypeTheoryTheorem[UnsupportedProof, 1 == 1, "equalityReflexivity"[1], "Tactics" -> {TypeTheoryTactic["Ring"]}]}]},
+        With[{env = TypeTheoryEnvironment[$prelude, {TypeTheoryTheorem[UnsupportedProof, 1 == 1, "equalityReflexivity"[1], "Tactics" -> {TypeTheoryTactic["UnknownBridgeTactic"]}]}]},
             First[TypeTheoryToLean[env, UnsupportedProof, "ProofStyle" -> "Tactics"]]
         ]
         ,
@@ -788,10 +857,7 @@ If[ MemberQ[First /@ Options[TypeTheoryTheorem], "Tactics"],
         Block[{file = FileNameJoin[{$TemporaryDirectory, CreateUUID[] <> ".tte"}], restored},
             WithCleanup[
                 restored = Import[Export[file, $proved], "TTE"];
-                {
-                    restored[ZeroLeftIdentity]["Tactics"] === $proof["Tactics"],
-                    StringContainsQ[TypeTheoryToLean[restored, ZeroLeftIdentity, "ProofStyle" -> "Tactics"], "case succ k ih =>"]
-                }
+                {restored[ZeroLeftIdentity]["Tactics"] === $proof["Tactics"], StringContainsQ[TypeTheoryToLean[restored, ZeroLeftIdentity, "ProofStyle" -> "Tactics"], "case succ k ih =>"]}
                 ,
                 If[FileExistsQ[file], DeleteFile[file]]
             ]

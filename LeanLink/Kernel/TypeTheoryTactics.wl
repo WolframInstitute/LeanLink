@@ -93,6 +93,13 @@ translateLeanTactic[line_String] := Block[{words = StringSplit[line, Whitespace,
         "rfl",
             If[argument === "", TypeTheoryTactic["Reflexivity"], $Failed]
         ,
+        "constructor" | "decide",
+            If[argument === "", TypeTheoryTactic @@ {Capitalize[action]}, $Failed]
+        ,
+        "use",
+            names = leanTacticTerm /@ (StringTrim /@ StringSplit[argument, ",", All]);
+            If[names === {} || MemberQ[names, $Failed], $Failed, TypeTheoryTactic @@ Prepend[names, "Witness"]]
+        ,
         _,
             $Failed
     ]
@@ -103,7 +110,7 @@ LeanTacticsToTypeTheory[LeanTactic[steps : {___String}], proof_TypeTheoryProof] 
 LeanTacticsToTypeTheory[source_String, proof_TypeTheoryProof] := LeanTacticsToTypeTheory[StringSplit[source, {"\r\n", "\n", "\r"}], proof]
 
 LeanTacticsToTypeTheory[File[path_String], {first_Integer, last_Integer}, proof_TypeTheoryProof] := Block[{source, lines},
-    source = Quiet @ Import[path, "Text"];
+    source = Quiet @ Import[path, "Text", CharacterEncoding -> "UTF-8"];
     If[! StringQ[source], Return[Failure["LeanTacticSource", <|"File" -> path|>], Block]];
     lines = StringSplit[source, {"\r\n", "\n", "\r"}, All];
     If[! (1 <= first <= last <= Length[lines]), Return[Failure["LeanTacticSourceRange", <|"File" -> path, "Range" -> {first, last}|>], Block]];
@@ -136,11 +143,42 @@ readNatCase[line_String, marker_String, label_String, i_] := Block[{arrow, heade
     {names, StringTrim[StringDrop[line, arrow[[1, 2]]]]}
 ]
 
+(* The lightweight source reader can address the two Nat goals by tag.
+   The native route also keeps the author's order, spans and dependent
+   contexts for arbitrarily nested eliminations. *)
+orderNatCases[lines_List] := Block[{positions, tags, start, split},
+    positions = Flatten[Position[lines, s_String /; StringMatchQ[s, ("case" | "|") ~~ Whitespace ~~ __], {1}]];
+    If[Length[positions] =!= 2, Return[lines, Block]];
+    tags = Take[StringSplit[#], UpTo[2]]& /@ lines[[positions]];
+    If[! MatchQ[tags, {{marker_, "succ"}, {marker_, "zero"}}], Return[lines, Block]];
+    {start, split} = positions;
+    If[start === 1 || ! StringStartsQ[lines[[start - 1]], "induction "], Return[lines, Block]];
+    Join[Take[lines, start - 1], Drop[lines, split - 1], Take[lines, {start, split - 1}]]
+]
+
+sourceRewrite[rule_, at_] := Block[{reverse, term, direction},
+    reverse = StringStartsQ[rule, "\[LeftArrow]" | "<-"];
+    term = leanTacticTerm[StringTrim[StringReplace[rule, StartOfString ~~ ("\[LeftArrow]" | "<-") -> ""]]];
+    If[term === $Failed, Return[$Failed, Block]];
+    direction = If[reverse, "RightToLeft", "LeftToRight"];
+    TypeTheoryTactic @@ Join[{"Rewrite", term, direction}, If[at === None, {}, {"At" -> at}]]
+]
+
+sourceRewrites[line_String, i_] := Block[{parts, at, rules},
+    parts = StringCases[line, RegularExpression["^(?:rw|rewrite)\\s*\\[([^\\[\\]]+)\\]\\s*(?:at\\s+([A-Za-z_][A-Za-z0-9_']*))?$"] :> {"$1", "$2"}];
+    If[Length[parts] =!= 1, unsupportedLeanTactic[i, line]];
+    at = Replace[Last[First[parts]], "" -> None];
+    rules = StringTrim /@ StringSplit[First[First[parts]], ",", All];
+    If[MemberQ[rules, ""], unsupportedLeanTactic[i, line]];
+    sourceRewrite[#, at]& /@ rules
+]
+
 LeanTacticsToTypeTheory[steps : {___String}, proof_TypeTheoryProof] := catchBridgeFailure @
-    Block[{lines, line, words, tactic, tactics = {}, state = proof, aliases = importTacticNames[proof["Environment"]], marker = None, pending = {}, successor = None, data, binders},
+    Block[{lines, line, words, tactic, tactics = {}, state = proof, aliases = importTacticNames[proof["Environment"]], marker = None, pending = {}, successor = None, data, binders, rewrites, next},
         lines = DeleteCases[StringTrim /@ steps, ""];
         If[lines =!= {} && StringMatchQ[First[lines], "by" ~~ Whitespace ~~ __], lines[[1]] = StringTrim[StringDrop[First[lines], 2]]];
         If[First[lines, None] === "by", lines = Rest[lines]];
+        lines = orderNatCases[lines];
         Do[
             line = lines[[i]];
             data = tacticProofData[state];
@@ -155,6 +193,30 @@ LeanTacticsToTypeTheory[steps : {___String}, proof_TypeTheoryProof] := catchBrid
                 If[line === "", Continue[]]
             ];
             words = StringSplit[line];
+            If[ StringMatchQ[line, ("rw" | "rewrite") ~~ Whitespace... ~~ "[" ~~ __],
+                (* Rewrite can itself close a reflexive goal in TypeTheory.
+                   Never send a subsequent rule or an implicit rfl to the
+                   next branch of an induction or constructor. *)
+                If[data["Goals"] === {}, unsupportedLeanTactic[i, line]];
+                rewrites = Block[{$tacticNames = KeyDrop[aliases, localTacticNames[state]]},
+                    sourceRewrites[line, i]
+                ];
+                Do[
+                    If[tacticProofData[state]["Goals"] === Rest[data["Goals"]] || ! MatchQ[rule, _TypeTheoryTactic], unsupportedLeanTactic[i, line]];
+                    state = replayLeanStep[state, rule, i, lines[[i]]]
+                    ,
+                    {rule, rewrites}
+                ];
+                tactics = Join[tactics, rewrites];
+                If[ StringStartsQ[line, "rw"] && tacticProofData[state]["Goals"] =!= Rest[data["Goals"]] && tacticProofData[state]["Goals"] =!= {},
+                    next = TypeTheoryTactic["Reflexivity"][state];
+                    If[ MatchQ[next, TypeTheoryProof[_Association]],
+                        state = next;
+                        tactics = Append[tactics, TypeTheoryTactic["Reflexivity"]]
+                    ]
+                ];
+                Continue[]
+            ];
             If[ First[words] === "induction",
                 If[ marker =!= None || Length[data["Goals"]] =!= 1 || ! MatchQ[words, {"induction", _String} | {"induction", _String, "with"}] || ! StringMatchQ[words[[2]], $leanTacticName],
                     unsupportedLeanTactic[i, lines[[i]]]
@@ -263,11 +325,6 @@ requireTacticProof[key_HoldComplete, needed_List] := If[ ! MemberQ[needed, key] 
     bridgeFailure["MissingRecordedTactics", "The requested declaration `1` has no recorded proof to export as tactics.", {HoldForm @@ key}]
 ]
 
-replayExportTactic[state_, tactic_] := With[{next = tactic[state]},
-    If[! MatchQ[next, TypeTheoryProof[_Association]], bridgeFailure["TacticExportReplay", "The recorded tactic `1` did not replay in TypeTheory.", {tactic}]];
-    next
-]
-
 tacticReferenceText[key_HoldComplete, scope_Association] := With[{name = Lookup[scope, key, leanName[key]]},
     If[! StringMatchQ[name, $leanTacticName], bridgeFailure["UnsupportedTacticArgument", "The tactic name `1` cannot be written as a simple Lean name.", {HoldForm @@ key}]];
     name
@@ -303,7 +360,36 @@ leanTacticLine[TypeTheoryTactic["Assumption"], scope_Association] := {"assumptio
 
 leanTacticLine[TypeTheoryTactic["Reflexivity"], scope_Association] := {"rfl", scope}
 
+leanTacticLine[TypeTheoryTactic["Constructor"], scope_Association] := {"constructor", scope}
+
+leanTacticLine[TypeTheoryTactic["Decide"], scope_Association] := {"decide", scope}
+
+leanTacticLine[TypeTheoryTactic["Witness", witnesses__], scope_Association] := {
+    "refine \[LeftAngleBracket]" <> StringRiffle[Append[tacticTermText[#, scope]& /@ tacticArguments[HoldComplete[witnesses]], "?_"], ", "] <> "\[RightAngleBracket]",
+    scope
+}
+
+leanTacticLine[TypeTheoryTactic["Rewrite", term_], scope_Association] := leanTacticLine[TypeTheoryTactic["Rewrite", term, "LeftToRight"], scope]
+
+leanTacticLine[TypeTheoryTactic["Rewrite", term_, "At" -> local_], scope_Association] := leanTacticLine[TypeTheoryTactic["Rewrite", term, "LeftToRight", "At" -> local], scope]
+
+leanTacticLine[TypeTheoryTactic["Rewrite", term_, direction : "LeftToRight" | "RightToLeft", options___Rule], scope_Association] := Block[{location},
+    location = Replace[
+        HoldComplete[options],
+        {
+            HoldComplete[] -> "",
+            HoldComplete["At" -> local_] :> " at " <> tacticReferenceText[HoldComplete[local], scope],
+            _ :> bridgeFailure["UnsupportedTypeTheoryTactic", "Invalid rewrite location.", {}]
+        }
+    ];
+    {"rewrite [" <> If[direction === "RightToLeft", "\[LeftArrow] ", ""] <> tacticTermText[HoldComplete[term], scope] <> "]" <> location, scope}
+]
+
 leanTacticLine[TypeTheoryTactic[action : "Apply" | "Exact", term_], scope_Association] := {ToLowerCase[action] <> " " <> tacticTermText[HoldComplete[term], scope], scope}
+
+leanTacticLine[closingRewrite[tactic_], scope_Association] := With[{line = First[leanTacticLine[tactic, scope]]},
+    {StringReplace[line, StartOfString ~~ "rewrite " -> "rw "], scope}
+]
 
 leanTacticLine[tactic_, _Association] := bridgeFailure["UnsupportedTypeTheoryTactic", "The recorded tactic `1` has no supported Lean translation.", {tactic}]
 
@@ -351,16 +437,23 @@ renderNatInduction[tactics_List, states_List, scope_Association] := Block[{targe
 ]
 
 supportedExportTacticQ[tactic_] := MatchQ[
-    tactic,
-    TypeTheoryTactic["Introduce", (_Symbol | _String)..] | TypeTheoryTactic["Assumption" | "Reflexivity"] | TypeTheoryTactic["Apply" | "Exact", _] | TypeTheoryTactic["Induction", _Symbol | _String]
+    tactic
+    ,
+    TypeTheoryTactic["Introduce", (_Symbol | _String)..]
+    | TypeTheoryTactic["Assumption" | "Reflexivity" | "Constructor" | "Decide"]
+    | TypeTheoryTactic["Apply" | "Exact", _]
+    | TypeTheoryTactic["Induction", _Symbol | _String]
+    | TypeTheoryTactic["Witness" | "Rewrite", __]
 ]
 
-renderLeanTactics[HoldComplete[statement_], tactics_List] := Block[{initial, states, induction, prefix, lines},
-    Scan[Function[tactic, If[! supportedExportTacticQ[tactic], bridgeFailure["UnsupportedTypeTheoryTactic", "The recorded tactic `1` has no supported Lean translation.", {tactic}]]], tactics];
-    initial = TypeTheoryProof[statement, $environment];
-    If[! MatchQ[initial, TypeTheoryProof[_Association]], bridgeFailure["TacticExportReplay", "Could not start a TypeTheory proof of the exported statement.", {}]];
-    states = FoldList[replayExportTactic, initial, tactics];
-    If[tacticProofData[Last[states]]["Goals"] =!= {}, bridgeFailure["TacticExportReplay", "The recorded TypeTheory tactics leave open goals.", {}]];
+renderLeanTactics[states_List, script_List] := Block[{induction, prefix, lines, tactics},
+    tactics = MapThread[
+        Function[{tactic, before, after},
+            If[MatchQ[tactic, TypeTheoryTactic["Rewrite", __]] && Rest[tacticProofData[before]["Goals"]] === tacticProofData[after]["Goals"], closingRewrite[tactic], tactic]
+        ]
+        ,
+        {script, Most[states], Rest[states]}
+    ];
     induction = Position[tactics, TypeTheoryTactic["Induction", ___], {1}, Heads -> False];
     lines = Switch[ induction,
         {},
@@ -379,8 +472,11 @@ renderLeanTactics[HoldComplete[statement_], tactics_List] := Block[{initial, sta
 ]
 
 verifyTacticExport[source_String, environment_, theorems_List] := Block[{checked, term, modules = <||>, module},
-    checked = If[environment === None, LeanImportString[source], LeanImportString[environment, source]];
-    If[! MatchQ[checked, _LeanEnvironment], bridgeFailure["LeanTacticExportCheck", "Lean did not accept the generated source.", {}]];
+    checked = If[ TrueQ[$assignmentSyntax],
+        If[environment === None, LeanImportString[source], LeanImportString[environment, source]],
+        Quiet[If[environment === None, LeanImportString[source], LeanImportString[environment, source]], LeanImport::err]
+    ];
+    If[! MatchQ[checked, _LeanEnvironment], bridgeFailure[If[TrueQ[$assignmentSyntax], "LeanTacticExportCheck", "LeanTacticSyntax"], "Lean did not accept the generated source.", {}]];
     WithCleanup[
         Scan[
             Function[key,
