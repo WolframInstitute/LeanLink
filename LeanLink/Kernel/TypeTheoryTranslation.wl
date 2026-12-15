@@ -713,12 +713,29 @@ recursorTypeSameQ[environment_, recursor_String] := Block[
     ]
 ]
 
+(* The generated recursor type and the imported one usually have the same
+   structure. Compare those nodes together, ignoring ordinary binder names
+   and renaming universe parameters on the record side only. If that does
+   not prove equality, use the full canonical comparison below. *)
+comparableEqualQ[environment_, recordType_, leanType_, levelRules_List] := Block[{$RecursionLimit = Infinity, $comparableLevelRules = levelRules, $comparableLevelMemo = <||>},
+    TrueQ[Block[{$matchedRecursorTerms = <||>},
+        matchingTermQ[recordType, leanType]
+    ]] || canonicalTypesEqualQ[environment, recordType, leanType, levelRules]
+]
+
+(* Each compound record node is visited at most once. Its one matched Lean
+   node is an association key so we never traverse both trees with SameQ.
+   A second, differently shared match is left to canonicalization. *)
+matchingTermQ[record_, lean_] := KeyExistsQ[Lookup[$matchedRecursorTerms, Key[record], If[matchingPartsQ[record, lean], $matchedRecursorTerms[record] = <|lean -> True|>, <||>]], lean]
+
+matchingPartsQ[_, _] := False
+
 (* Lean's recursor takes a parameter at its type without outParam, semiOutParam, optParam or autoParam, which give their
    first argument and which TypeTheory's recursor keeps as the inductive type declares them: they are taken off where the
    environment defines each as that, a function of its arguments that is its first. Both shared DAGs are hash-consed into
    one table of canonical node ids, with universe-parameter renaming folded into level leaves and a separate memo per DAG:
    neither ReplaceAll nor SameQ ever walks an expanded tree. *)
-comparableEqualQ[environment_, recordType_, leanType_, levelRules_List] := Block[
+canonicalTypesEqualQ[environment_, recordType_, leanType_, levelRules_List] := Block[
     {
         $RecursionLimit = Infinity, $comparableIntern = <||>, $comparableNext = 0, $annotationArities = annotationArities[environment],
         $comparableLevelRules = levelRules, $comparableLevelMemo = <||>, $comparableMemo = <||>, recordId, leanId
@@ -762,13 +779,28 @@ firstArgumentValueQ[value_, arity_Integer] := With[{lambda = coreHead["lambdaAbs
 
 (* every binder named and of kind None, a binder with quantities kept as it is; the heads are named outright, as coreHead
    is defined below *)
-With[
-    {
-        lambda = Symbol["WolframInstitute`TypeTheory`PackageScope`lambdaAbstraction"], forall = Symbol["WolframInstitute`TypeTheory`PackageScope`dependentFunctionType"],
-        let = Symbol["WolframInstitute`TypeTheory`PackageScope`localDefinition"], app = Symbol["WolframInstitute`TypeTheory`PackageScope`application"],
-        reference = Symbol["WolframInstitute`TypeTheory`PackageScope`constantReference"], projection = Symbol["WolframInstitute`TypeTheory`PackageScope`projection"],
-        sort = Symbol["WolframInstitute`TypeTheory`PackageScope`universeSort"]
-    },
+With[{
+    lambda = Symbol["WolframInstitute`TypeTheory`PackageScope`lambdaAbstraction"],
+    forall = Symbol["WolframInstitute`TypeTheory`PackageScope`dependentFunctionType"],
+    let = Symbol["WolframInstitute`TypeTheory`PackageScope`localDefinition"],
+    app = Symbol["WolframInstitute`TypeTheory`PackageScope`application"],
+    reference = Symbol["WolframInstitute`TypeTheory`PackageScope`constantReference"],
+    projection = Symbol["WolframInstitute`TypeTheory`PackageScope`projection"],
+    sort = Symbol["WolframInstitute`TypeTheory`PackageScope`universeSort"],
+    variable = Symbol["WolframInstitute`TypeTheory`PackageScope`boundVariable"],
+    natural = Symbol["WolframInstitute`TypeTheory`PackageScope`naturalLiteral"]
+},
+    matchingTermQ[reference[n_, {}], reference[m_, {}]] := n === m;
+    matchingTermQ[reference[n_, levels_List], reference[m_, others_List]] := n === m && (comparableLevel /@ levels) === others;
+    matchingTermQ[sort[level_], sort[other_]] := comparableLevel[level] === other;
+    matchingTermQ[variable[i_Integer], variable[j_Integer]] := i === j;
+    matchingTermQ[natural[i_Integer], natural[j_Integer]] := i === j;
+    matchingPartsQ[lambda[_, domain_, body_, _String], lambda[_, d_, b_, _String]] := matchingTermQ[domain, d] && matchingTermQ[body, b];
+    matchingPartsQ[forall[_, domain_, body_, _String], forall[_, d_, b_, _String]] := matchingTermQ[domain, d] && matchingTermQ[body, b];
+    matchingPartsQ[let[_, type_, value_, body_], let[_, t_, v_, b_]] := matchingTermQ[type, t] && matchingTermQ[value, v] && matchingTermQ[body, b];
+    matchingPartsQ[app[f_, arg_], app[g_, x_]] := matchingTermQ[f, g] && matchingTermQ[arg, x];
+    matchingPartsQ[projection[n_, i_, a_], projection[m_, j_, b_]] := n === m && i === j && matchingTermQ[a, b];
+
     comparableNodeId[(head : lambda | forall)[_, domain_, body_, binder_String]] := comparableIntern[{head, None, comparableTermId[domain], comparableTermId[body], None}];
     comparableNodeId[(head : lambda | forall)[name_, domain_, body_, binder_]] := comparableIntern[{head, name, comparableTermId[domain], comparableTermId[body], binder}];
     comparableNodeId[let[_, type_, value_, body_]] := comparableIntern[{let, None, comparableTermId[type], comparableTermId[value], comparableTermId[body]}];

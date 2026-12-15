@@ -85,6 +85,71 @@ VerificationTest[
     TestID -> "LeanToTypeTheory-mixed-kinds-preserve-core-terms-seed-columns-and-root-order"
 ]
 
+(* Match the core types before the general definitional equality check.
+   Only ordinary binder names and the specified level parameters can vary. *)
+VerificationTest[
+    With[{
+        forall = Wolfram`LeanLink`Private`coreHead["dependentFunctionType"],
+        lambda = Wolfram`LeanLink`Private`coreHead["lambdaAbstraction"],
+        app = Wolfram`LeanLink`Private`coreHead["application"],
+        let = Wolfram`LeanLink`Private`coreHead["localDefinition"],
+        ref = Wolfram`LeanLink`Private`coreHead["constantReference"],
+        sort = Wolfram`LeanLink`Private`coreHead["universeSort"],
+        level = Wolfram`LeanLink`Private`coreHead["levelParameter"],
+        var = Wolfram`LeanLink`Private`coreHead["boundVariable"],
+        nat = Wolfram`LeanLink`Private`coreHead["naturalLiteral"],
+        proj = Wolfram`LeanLink`Private`coreHead["projection"]
+    },
+        Module[{env = TypeTheoryEnvironment[], u = level[HoldComplete["u"]], v = level[HoldComplete["v"]], same, left, right, shared},
+            same[a_, b_] := Wolfram`LeanLink`Private`comparableEqualQ[env, a, b, {u -> v}];
+            left = forall[HoldComplete["x"], sort[u], app[ref[HoldComplete["C"], {u}], var[0]], "Implicit"];
+            right = forall[HoldComplete["y"], sort[v], app[ref[HoldComplete["C"], {v}], var[0]], "Explicit"];
+            shared[t_] := Nest[Function[node, app[node, node]], t, 24];
+            {
+                same[left, right],
+                same[shared[left], shared[right]],
+                same[app[left, left], app[right, ReplacePart[right, 1 -> HoldComplete["z"]]]],
+                same[left, ReplacePart[right, 0 -> lambda]],
+                same[left, ReplacePart[right, 2 -> sort[u]]],
+                same[left, ReplacePart[right, {3, 1} -> ref[HoldComplete["D"], {v}]]],
+                same[left, ReplacePart[right, {3, 1} -> ref[HoldComplete["C"], {u}]]],
+                same[left, ReplacePart[right, {3, 2} -> var[1]]],
+                same[ReplacePart[left, 4 -> {"Explicit", 1}], ReplacePart[right, 4 -> {"Explicit", 0}]],
+                same[proj[HoldComplete["S"], 0, left], proj[HoldComplete["S"], 1, right]],
+                same[proj[HoldComplete["S"], 0, left], proj[HoldComplete["T"], 0, right]],
+                same[let[HoldComplete["a"], sort[u], nat[1], var[0]], let[HoldComplete["b"], sort[v], nat[2], var[0]]],
+                same[app[left, left], app[right, var[0]]]
+            }
+        ]
+    ]
+    ,
+    {True, True, True, False, False, False, False, False, False, False, False, False, False}
+    ,
+    TestID -> "Recursor-comparison-checks-matching-and-mismatching-shared-types"
+]
+
+VerificationTest[
+    With[{
+        env = LeanToTypeTheory[$lean, {"outParam", "optParam"}],
+        app = Wolfram`LeanLink`Private`coreHead["application"],
+        ref = Wolfram`LeanLink`Private`coreHead["constantReference"],
+        var = Wolfram`LeanLink`Private`coreHead["boundVariable"]
+    },
+        With[{out = app[ref[HoldComplete["outParam"], {}], var[0]], opt = app[app[ref[HoldComplete["optParam"], {}], var[0]], var[1]]},
+            {
+                Wolfram`LeanLink`Private`comparableEqualQ[env, out, var[0], {}],
+                Wolfram`LeanLink`Private`comparableEqualQ[env, var[0], opt, {}],
+                Wolfram`LeanLink`Private`comparableEqualQ[env, opt, var[1], {}],
+                Wolfram`LeanLink`Private`comparableEqualQ[TypeTheoryEnvironment[], out, var[0], {}]
+            }
+        ]
+    ]
+    ,
+    {True, True, False, False}
+    ,
+    TestID -> "Recursor-comparison-erases-only-verified-parameter-annotations"
+]
+
 (* the shim walks the cone in Lean, in the order coneOrder gives, with the kinds, universe parameters and inductive types'
    information the bridge would otherwise read *)
 VerificationTest[
