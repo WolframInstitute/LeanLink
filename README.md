@@ -25,7 +25,7 @@ InstallLeanToolchain[]
 InstallMathlib[]
 ```
 
-The TypeTheory bridge (`LeanToTypeTheory`, `TypeTheoryToLean`) also needs the paclet [WolframInstitute/TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory), which it loads on first use:
+The TypeTheory bridge also needs the paclet [WolframInstitute/TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory), which it loads on first use.
 
 ```wolfram
 PacletInstall[ResourceObject["https://www.wolframcloud.com/obj/wolframinstitute/DeployedResources/Paclet/WolframInstitute/TypeTheory"]]
@@ -72,6 +72,19 @@ alg["mul_comm"]["Module"]
 LeanEvaluate["(List.range 10).map (· ^ 2)"]
 (* {0, 1, 4, 9, 16, 25, 36, 49, 64, 81} *)
 ```
+
+### Tactic proofs in both directions
+
+The [induction example](Notebooks/ZeroLeftIdentity.md) uses the tactic bridge in this source tree. With a recorded TypeTheory proof, `TypeTheoryToLean` can write a Lean `by` block and have Lean check it. `LeanTacticsToTypeTheory` reads the declaration's source and replays its steps against a fresh TypeTheory goal.
+
+```wolfram
+source = TypeTheoryToLean[proved, ZeroLeftIdentity, "ProofStyle" -> "Tactics"];
+lean = LeanImportString[source];
+goal = TypeTheoryProof[ForAll[{Typed[n, NonNegativeIntegers]}, 0 + n == n]];
+steps = LeanTacticsToTypeTheory[lean["TypeTheory.ZeroLeftIdentity"], goal]
+```
+
+Supported scripts use `intro`, `assumption`, `rfl`, `apply`, `exact` and one natural-number induction with explicit zero and successor cases. Unsupported steps give a `Failure`. For explicit proof terms, use `TypeTheoryToLean[proved, ZeroLeftIdentity]`.
 
 ## Documentation
 
@@ -151,6 +164,7 @@ LeanLink/
 │   │   ├── ProofToLean.wl     # ProofObject -> Lean transpiler
 │   │   ├── TypeTheoryBridge.wl       # LeanToTypeTheory, TypeTheoryToLean: entry points
 │   │   ├── TypeTheoryTranslation.wl  # The bridge, loaded with TypeTheory on first use
+│   │   ├── TypeTheoryTactics.wl      # Replay Lean source and render recorded proofs
 │   │   ├── Toolchain.wl       # InstallLeanToolchain; downloads and processes installations share
 │   │   ├── Mathlib.wl         # InstallMathlib, MathlibInstallation
 │   │   └── Utilities.wl       # ImportDOT and other helpers

@@ -5,8 +5,8 @@ Context: Wolfram`LeanLink`
 ContextPath: [WolframInstitute`TypeTheory`]
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/ref/TypeTheoryToLean
-Keywords: [Lean, TypeTheory, export, source, kernel, proof checking, axioms, classical logic, Calculus of Inductive Constructions]
-SeeAlso: [LeanToTypeTheory, LeanImportString, LeanExportString, LeanEnvironment]
+Keywords: [Lean, TypeTheory, export, tactics, induction, source, kernel, proof checking, axioms, classical logic, Calculus of Inductive Constructions]
+SeeAlso: [LeanTacticsToTypeTheory, LeanToTypeTheory, LeanImportString, LeanExportString, LeanEnvironment]
 RelatedGuides: [LeanLink]
 ---
 
@@ -16,19 +16,21 @@ RelatedGuides: [LeanLink]
 
 <code>[TypeTheoryToLean]()[*env*, {*name1*, *name2*, ...}]</code> gives the source for several constants.
 
+<code>[TypeTheoryToLean]()[*env*, *name*, "ProofStyle" -> "Tactics"]</code> writes the recorded tactics of a theorem as a Lean `by` proof and checks it in Lean.
+
 ## Details & Options
 
 - By default the declarations are read back from the [WolframInstitute/TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory) environment exactly and written with every application explicit (`@f a b`) and every universe level given, so Lean fills in nothing.
 - A constant that came from Lean, through [LeanToTypeTheory](), keeps its Lean name and is not declared again.
 - TypeTheory's prelude constants that Lean has in `Init` are written as Lean's: `NonNegativeIntegers` is `Nat`, `Equal` is `Eq`, `And` is `And`, `Equivalent` is `Iff`, `Booleans` is `Bool`, the list type `{A}` is `List A`, `CartesianProductType` is `Prod` and `DisjointUnionType` is `Sum`, and their constructors and recursors likewise (the empty list `{}` is `List.nil` and `Prepend` is `List.cons`); the Booleans' constants `"true"`, `"false"`, `"not"`, `"and"` and `"or"` are `Bool.true`, `Bool.false`, `Bool.not`, `Bool.and` and `Bool.or`, with the same definitions. `Plus`, `Times`, `Power` and `Subtract` become `Nat.add`, `Nat.mul`, `Nat.pow` and `Nat.sub`, which compute the same on constructors, so a proof that does not depend on how they are defined checks in Lean too, and Lean's kernel computes them on large literals at once.
 - The prelude's axioms are Lean's: `"propositionalExtensionality"` is `propext`, `"functionExtensionality"` is `funext` and `"choice"` is `Classical.choice`, so a classical proof depends on Lean's own axioms and declares none.
-- TypeTheory names its constructors, theorems and axioms by strings, such as `"equalityReflexivity"`, and they are declared under those names, as `TypeTheory.equalityCongruence`; LeanLink also accepts the symbols they had before TypeTheory 0.24.
+- TypeTheory names its constructors, theorems and axioms by strings, such as `"equalityReflexivity"`. When writing tactics, LeanLink uses Lean's `congrArg` for the prelude theorem `"equalityCongruence"`. The explicit term form declares `TypeTheory.equalityCongruence` with its proof.
 - Every other constant is declared under the namespace `TypeTheory`, as an `axiom`, a `noncomputable def`, a `theorem` or an `inductive`, and an opaque definition, declared with `"Opaque" -> True`, as a `noncomputable opaque`; a block of mutually inductive types is written as Lean's `mutual` block.
 - Compiling the source with [LeanImportString]() has Lean's kernel check every declaration, independently of TypeTheory's.
 - Lean's kernel follows the calculus of inductive constructions, the rules of TypeTheory's prelude. An environment whose rules have no Prop, such as TypeTheory's HoTT environment, or that has rewrite rules other than the quotient rules [LeanToTypeTheory]() adds, which are Lean's own, gives `Failure["UnsupportedRules", ...]`.
-
-- Tactic-style export supports recorded introductions, assumption, reflexivity, application, exact terms, and one induction on a natural number. Introduce the predecessor and induction hypothesis together at the start of the successor case. Declarations without recorded tactics use their proof terms.
-- Tactic-style export compiles the result in Lean and audits the generated theorems for `sorryAx`. A failed replay, unsupported tactic, or rejected proof returns a [Failure]().
+- With `"ProofStyle" -> "Tactics"`, each requested theorem must have a recorded proof. Dependencies without recorded tactics can use their proof terms. [LeanTacticsToTypeTheory]() translates a supported Lean proof in the other direction.
+- Supported steps are `"Introduce"`, `"Assumption"`, `"Reflexivity"`, `"Apply"`, `"Exact"` and one `"Induction"` on a natural number. Introduce the predecessor and induction hypothesis together at the start of the successor case.
+- LeanLink replays the tactics in TypeTheory and compiles the result in Lean. It checks every generated theorem for `sorryAx` and asks Lean's kernel to replay the declaring module. A missing script, unsupported tactic or rejected proof gives a [Failure]().
 
 | Option | Default | Effect |
 |---|---|---|
@@ -37,7 +39,7 @@ RelatedGuides: [LeanLink]
 
 ## Basic Examples
 
-Prove `0 + n == n` by induction in TypeTheory:
+Prove `0 + n == n` by induction in TypeTheory.
 
 ```wl
 proof = TypeTheoryProof[ForAll[{Typed[n, NonNegativeIntegers]}, 0 + n == n], {
@@ -51,37 +53,55 @@ proof = TypeTheoryProof[ForAll[{Typed[n, NonNegativeIntegers]}, 0 + n == n], {
 
 <!-- => Proof complete -->
 
-A theorem with that proof, added to the prelude:
+Add the completed proof to the prelude as a theorem. TypeTheory keeps the five tactics with it.
 
 ```wl
 proved = TypeTheoryEnvironment[{TypeTheoryTheorem[ZeroLeftIdentity, proof]}]
 ```
 
-<!-- => TypeTheoryEnvironment summary box: 170 constants -->
+<!-- => TypeTheoryEnvironment summary box: 279 constants -->
 
-Write the theorem as Lean source:
+Write the proof in Lean's tactic language. The two names introduced in the induction step become the binders of `case succ`.
 
 ```wl
-source = TypeTheoryToLean[proved, ZeroLeftIdentity]
+source = TypeTheoryToLean[proved, ZeroLeftIdentity, "ProofStyle" -> "Tactics"]
 ```
 
-<!-- => "-- Generated by LeanLink's TypeTheoryToLean: TypeTheory declarations, for Lean's kernel to check.\n\ntheorem TypeTheory.equalityCongruence.{u, v} : ... :=\n  ...\n\ntheorem TypeTheory.ZeroLeftIdentity : ((n : @Nat) -> (@Eq.{1} @Nat (@Nat.add (0 : Nat) n) n)) :=\n  (@fun (n : @Nat) => (@Nat.rec.{0} ...))\n" -->
+<!-- => "…theorem TypeTheory.ZeroLeftIdentity : ((n : @Nat) -> (@Eq.{1} @Nat (@Nat.add (0 : Nat) n) n)) := by\n  intro n\n  induction n\n  case zero =>\n    rfl\n  case succ k ih =>\n    exact (congrArg Nat.succ ih)\n" -->
 
-Lean compiles it, and its kernel accepts the proof:
+Load the checked source to inspect the Lean theorem.
 
 ```wl
 leanEnv = LeanImportString[source]
 ```
 
-<!-- => LeanEnvironment summary box: 2 constants -->
+<!-- => LeanEnvironment summary box: 1 constant -->
 
-The theorem, as Lean states it:
+Lean reports the original statement and an empty list of axioms.
 
 ```wl
-leanEnv["TypeTheory.ZeroLeftIdentity"]["TypeForm"]
+theorem = leanEnv["TypeTheory.ZeroLeftIdentity"];
+{theorem["TypeForm"], theorem["Axioms"]}
 ```
 
-<!-- => "∀ (n : Nat), Nat.add 0 n = n" -->
+<!-- => {"∀ (n : Nat), Nat.add 0 n = n", {}} -->
+
+Start again with just the goal. [LeanTacticsToTypeTheory]() reads the `by` proof from Lean and returns the steps after they close the goal.
+
+```wl
+goal = TypeTheoryProof[ForAll[{Typed[n, NonNegativeIntegers]}, 0 + n == n]];
+steps = LeanTacticsToTypeTheory[theorem, goal]
+```
+
+<!-- => {TypeTheoryTactic["Introduce", "n"], TypeTheoryTactic["Induction", "n"], TypeTheoryTactic["Reflexivity"], TypeTheoryTactic["Introduce", "k", "ih"], TypeTheoryTactic["Exact", "equalityCongruence"["successor", "ih"]]} -->
+
+The default form still expresses induction with the recursor `Nat.rec`.
+
+```wl
+StringContainsQ[TypeTheoryToLean[proved, ZeroLeftIdentity], "@Nat.rec"]
+```
+
+<!-- => True -->
 
 ## Scope
 

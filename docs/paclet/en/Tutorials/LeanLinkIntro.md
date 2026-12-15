@@ -3,9 +3,10 @@ Template: TechNote
 Name: LeanLinkIntro
 Title: Getting Started with LeanLink
 Context: Wolfram`LeanLink`
+ContextPath: [WolframInstitute`TypeTheory`]
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/tutorial/LeanLinkIntro
-Keywords: [Lean, LeanLink, getting started, import, proof, tactic, ProofToLean]
+Keywords: [Lean, LeanLink, getting started, import, proof, tactic, ProofToLean, TypeTheory, LeanTacticsToTypeTheory]
 RelatedGuides: [LeanLink]
 RelatedTutorials: [ExploringMathlib, ImportGraph]
 ---
@@ -331,3 +332,40 @@ LeanTactic["exact", LeanConst["h"]][structured]
 ```
 
 <!-- => No goals -->
+
+## Sharing a Tactic Proof with TypeTheory
+
+The identity proof above used introductions and an exact step. With [WolframInstitute/TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory) installed, we can replay the same steps in its proof engine. Start with the statement alone and give [LeanTacticsToTypeTheory]() the Lean tactics.
+
+```wl
+identityGoal = TypeTheoryProof[ForAll[{Typed[p, TypeUniverse[0]]}, Implies[p, p]]];
+identitySteps = LeanTacticsToTypeTheory[{"intro p h", "exact h"}, identityGoal]
+```
+
+<!-- => {TypeTheoryTactic["Introduce", "p", "h"], TypeTheoryTactic["Exact", "h"]} -->
+
+Apply the returned steps in order. The completed proof records the tactics used to close the goal.
+
+```wl
+identityProof = Fold[Function[{state, step}, step[state]], identityGoal, identitySteps]
+```
+
+<!-- => Proof complete -->
+
+Declare the theorem and ask [TypeTheoryToLean]() to write a `by` proof. LeanLink checks the generated source in Lean.
+
+```wl
+identities = TypeTheoryEnvironment[{TypeTheoryTheorem[IdentityProof, identityProof]}];
+identitySource = TypeTheoryToLean[identities, IdentityProof, "ProofStyle" -> "Tactics"]
+```
+
+<!-- => "…theorem TypeTheory.IdentityProof … := by\n  intro p h\n  exact h\n" -->
+
+Read the steps back from the Lean theorem's source and compare them with the original list. The [TypeTheoryToLean]() examples show how the same process handles induction.
+
+```wl
+identityLean = LeanImportString[identitySource];
+LeanTacticsToTypeTheory[identityLean["TypeTheory.IdentityProof"], identityGoal] === identitySteps
+```
+
+<!-- => True -->
