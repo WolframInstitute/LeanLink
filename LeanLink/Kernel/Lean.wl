@@ -98,7 +98,7 @@ LeanEvaluate::usage = "LeanEvaluate[environment, expression] evaluates a Lean ex
 
 LeanImportString::usage = "LeanImportString[source] compiles Lean source into a LeanEnvironment. LeanImportString[environment, source] also imports the modules of environment. LeanImportString[{source1, source2, ...}] joins the sources with newlines."
 
-ProofToLean::usage = "ProofToLean[proof] transpiles a ProofObject to a LeanEnvironment."
+ProofToLean::usage = "ProofToLean[proof] translates the steps of an equational ProofObject to a LeanEnvironment. An unsupported step gives a Failure."
 
 LeanVerify::usage = "LeanVerify[term] checks a theorem in Lean's kernel and rejects dependencies on admitted proofs or additional axioms."
 
@@ -2255,6 +2255,15 @@ LeanExportString[env_LeanEnvironment] /; KeyExistsQ[env[[1]], "_DeclOrder"] := B
                     If[! MatchQ[term, _LeanTerm], Continue[]];
                     With[{kind = Lookup[term[[1]], "Kind", "theorem"], typeExpr = Lookup[term[[1]], "_TypeExpr", None], tactic = Lookup[term[[1]], "_Tactic", None]},
                         If[typeExpr === None, Continue[]];
+                        If[KeyExistsQ[data, "_ProofObjectLinks"],
+                            With[{declaration = equationSource[name, typeExpr, tactic]},
+                                If[! StringQ[declaration],
+                                    Return[Failure["EquationalProof", <|"MessageTemplate" -> "The equation `1` has no matching tactic proof.", "MessageParameters" -> {name}|>], Block]
+                                ];
+                                Sow[declaration]
+                            ];
+                            Continue[]
+                        ];
                         Switch[ kind,
                             "axiom",
                                 Sow["axiom " <> name <> " : " <> leanSource[typeExpr]]
@@ -2272,7 +2281,10 @@ LeanExportString[env_LeanEnvironment] /; KeyExistsQ[env[[1]], "_DeclOrder"] := B
                                             None
                                     ]
                                 },
-                                    If[StringQ[tacStr], Sow["theorem " <> name <> " : " <> leanSource[typeExpr] <> " := by\n" <> tacStr <> "\n"], Sow["theorem " <> name <> " : " <> leanSource[typeExpr] <> " := sorry\n"]]
+                                    If[! StringQ[tacStr],
+                                        Return[Failure["MissingTacticProof", <|"MessageTemplate" -> "No tactic proof was supplied for `1`.", "MessageParameters" -> {name}|>], Block]
+                                    ];
+                                    Sow["theorem " <> name <> " : " <> leanSource[typeExpr] <> " := by\n" <> tacStr <> "\n"]
                                 ]
                         ]
                     ]
@@ -3258,7 +3270,7 @@ LeanEnvironment /: Normal[LeanEnvironment[data_Association]] := data
 
 (* Information protocol -- no collision with term names *)
 
-$leanEnvProperties = {"Constants", "Kinds", "Handle", "Source", "DeclOrder", "Preamble", "Imports", "ProjectDir", "Valid"}
+$leanEnvProperties = {"Constants", "Kinds", "Handle", "Source", "DeclOrder", "Preamble", "ProofObjectLinks", "Imports", "ProjectDir", "Valid"}
 
 LeanEnvironment /: Information[env : LeanEnvironment[data_Association], "Properties"] := $leanEnvProperties
 
@@ -3280,6 +3292,9 @@ LeanEnvironment /: Information[env : LeanEnvironment[data_Association], prop_Str
     ,
     "Preamble",
         Lookup[data, "_Preamble", None]
+    ,
+    "ProofObjectLinks",
+        Lookup[data, "_ProofObjectLinks", None]
     ,
     "Imports",
         DeleteDuplicates[Flatten[handleInfo[#, "Imports"]& /@ environmentHandles[env]]]

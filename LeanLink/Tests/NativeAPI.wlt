@@ -441,14 +441,17 @@ VerificationTest[
 ]
 
 VerificationTest[
-    Module[{source},
+    Module[{source, imported},
         source = LeanExportString[ProofToLean[FindEquationalProof[g[x, y] == g[y, x], ForAll[{p, q}, g[p, q] == g[q, p]]]]];
-        {StringContainsQ[source, "axiom g : U"], MatchQ[LeanImportString[source], _LeanEnvironment]}
+        imported = LeanImportString[source];
+        WithCleanup[
+            {StringContainsQ[source, "axiom g : U"], MatchQ[imported, _LeanEnvironment] &&
+                Sort[imported["FinalGoal"]["Axioms"]] === Sort[{"U", "g"}] && MatchQ[imported["FinalGoal"]["KernelCheck"], _Success]},
+            If[MatchQ[imported, _LeanEnvironment], LeanFreeEnvironment[imported]]
+        ]
     ]
     ,
     {True, True}
-    ,
-    {ProofToLean::sorry}
     ,
     TestID -> "ProofToLean-declares-a-function-named-by-one-letter"
 ]
@@ -685,16 +688,13 @@ VerificationTest[
 VerificationTest[
     Module[{proof, env, src, rt},
         proof = FindEquationalProof["Absorption", "BooleanAxioms"];
-        (* a step with no translation yet, which this test allows, is proved by sorry, and ProofToLean says so *)
-        env = Quiet[ProofToLean[proof], ProofToLean::sorry];
+        env = ProofToLean[proof];
         src = LeanExportString[env];
-        rt = Quiet @ LeanImportString[src];
-        (* Allow at most 2 errors - 1 known: commutative Ax3 loop in SL8 *)
-        If[ Head[rt] === LeanEnvironment,
-            True
-            ,
-            (* Fallback: check source quality *)
-            StringQ[src] && StringContainsQ[src, "theorem FinalGoal"] && StringContainsQ[src, "Ax4 a b (OverBar a)"]
+        rt = LeanImportString[src];
+        WithCleanup[
+            MatchQ[rt, _LeanEnvironment] && StringFreeQ[src, "sorry"] && FreeQ[rt["FinalGoal"]["Axioms"], "sorryAx"] &&
+                MatchQ[rt["FinalGoal"]["KernelCheck"], _Success],
+            If[MatchQ[rt, _LeanEnvironment], LeanFreeEnvironment[rt]]
         ]
     ]
     ,
@@ -703,18 +703,22 @@ VerificationTest[
     TestID -> "BooleanAxioms-Absorption-Roundtrip"
 ]
 
-(* DoubleNegation - end-to-end LeanState test *)
+(* A symbolic LeanState can already have a script. Check the actual module. *)
 
 VerificationTest[
-    Module[{env, state},
+    Block[{env, compiled},
         env = ProofToLean[FindEquationalProof["DoubleNegation", "WolframAxioms"]];
-        state = LeanState @ env["FinalGoal"];
-        Head[state] === LeanState && state["Complete"]
+        compiled = LeanImportString[LeanExportString[env]];
+        WithCleanup[
+            MatchQ[compiled, _LeanEnvironment] && MatchQ[compiled["FinalGoal"]["KernelCheck"], _Success] &&
+                FreeQ[compiled["FinalGoal"]["Axioms"], "sorryAx"],
+            If[MatchQ[compiled, _LeanEnvironment], LeanFreeEnvironment[compiled]]
+        ]
     ]
     ,
     True
     ,
-    TestID -> "DoubleNegation-LeanState-EndToEnd"
+    TestID -> "DoubleNegation-Lean-kernel-replays-the-generated-module"
 ]
 
 (* ================================================================ *)

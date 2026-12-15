@@ -1,628 +1,416 @@
-(* ProofToLean.wl -- Transpile ProofObject -> LeanEnvironment *)
-
-(* Types are LeanTerm expression trees; tactic proofs are strings. *)
-
-(* Loaded by LeanLink.wl; operates within Wolfram`LeanLink` context. *)
-
 BeginPackage["Wolfram`LeanLink`"];
 
 Begin["`Private`"];
 
-(* ====== UNICODE CONSTANTS ====== *)
+(* Equational ProofObjects. Use the inference graph, whose edges identify
+   the two premises and the precise rewrite position. Ground symbols are
+   parameters shared by every premise. Only a law's bound variables may be
+   instantiated. No proof function is executed and no cloud service is used. *)
 
-$ptl$rarr = FromCharacterCode[8594];(* -> *)
+equationFailure[reason_String] := Throw[Failure["EquationalProof", <|"MessageTemplate" -> "Cannot translate proof step `1`. `2`", "MessageParameters" -> {$equationKey, reason}|>], $equationFailure]
 
-$ptl$larr = FromCharacterCode[8592];(* <- *)
+(* Keep the symbols of the input held. Application nodes have inert string
+   heads, so their argument positions agree with the original proof. *)
+equationArguments[args_HoldComplete] := List @@ Map[HoldComplete, args]
 
-$ptl$check = FromCharacterCode[10003];(* check *)
-
-$ptl$cdot = FromCharacterCode[11037]; (* cdot *)
-
-(* ====== EXPRESSION TREE BUILDERS ====== *)
-
-(* Convert WL expressions to LeanTerm expression trees *)
-
-ptlCleanExpr[expr_] := Block[{uf},
-    uf = If[TrueQ[$ptlHasUnformalize], ResourceFunction["UnformalizeSymbols"], Identity];
-    (expr /. s_Symbol :> RuleCondition[uf[s]]) //. {Verbatim[Pattern][s_, Verbatim[Blank][]] :> s}
+equationIdentifier[key_HoldComplete] := Lookup[
+    $equationNames
+    ,
+    key
+    ,
+    Block[{base, name, suffix = 0},
+        base = Replace[
+            key,
+            {HoldComplete[s_Symbol] :> SymbolName[Unevaluated[s]], HoldComplete[n_Integer] :> "num" <> If[n < 0, "Neg", ""] <> ToString[Abs[n]], _ :> "literal" <> ToString[Length[$equationNames] + 1]}
+        ];
+        If[! StringMatchQ[base, RegularExpression["[A-Za-z][A-Za-z0-9_]*"]], base = "v" <> StringRiffle[IntegerString[#, 16]& /@ ToCharacterCode[base], "_"]];
+        If[ MemberQ[
+            {
+                "U",
+                "Eq",
+                "True",
+                "False",
+                "Prop",
+                "Type",
+                "Sort",
+                "FinalGoal",
+                "eqNext",
+                "id",
+                "congrArg",
+                "theorem",
+                "def",
+                "in",
+                "at",
+                "end",
+                "by",
+                "fun",
+                "let",
+                "match",
+                "if",
+                "then",
+                "else",
+                "where",
+                "do",
+                "for",
+                "forall",
+                "instance",
+                "open",
+                "namespace",
+                "section",
+                "variable",
+                "with",
+                "class",
+                "structure",
+                "universe",
+                "import",
+                "axiom",
+                "rfl"
+            }
+            ,
+            base
+        ] || StringMatchQ[base, ("Ax" | "SL" | "CPL" | "eqArg") ~~ DigitCharacter..],
+            base = "v_" <> base
+        ];
+        name = base;
+        While[KeyExistsQ[$equationIdentifiers, name], name = base <> "_" <> ToString[++suffix]];
+        AssociateTo[$equationIdentifiers, name -> True];
+        AssociateTo[$equationNames, key -> name];
+        name
+    ]
 ]
 
-(* Expression -> LeanTerm tree *)
+equationNode[HoldComplete[Verbatim[Pattern][s_Symbol, Verbatim[Blank][]]]] := equationIdentifier[HoldComplete[s]]
 
-ptlToExpr[expr_] := ptlToExprI[ptlCleanExpr[expr]]
+equationNode[HoldComplete[f_Symbol[args__]]] := Block[{name = equationIdentifier[HoldComplete[f]], children},
+    children = equationNode /@ equationArguments[HoldComplete[args]];
+    If[Lookup[$equationOperations, name, Length[children]] =!= Length[children], equationFailure["An operation has inconsistent arity."]];
+    AssociateTo[$equationOperations, name -> Length[children]];
+    name @@ children
+]
 
-ptlToExprI[CenterDot[a_, b_]] := LeanApp[LeanApp[LeanConst["cdot", {}], ptlToExprI[a]], ptlToExprI[b]]
+equationNode[s : HoldComplete[_Symbol | _Integer | _String]] := equationIdentifier[s]
 
-ptlToExprI[f_Symbol[args___]] := Fold[LeanApp, LeanConst[ToString[f], {}], ptlToExprI /@ {args}]
+equationNode[_] := equationFailure["Expected a first-order term."]
 
-ptlToExprI[s_Symbol] := LeanConst[ToString[s], {}]
+equationSides[HoldForm[(Equal | Rule | TwoWayRule)[a_, b_]]] := {equationNode[HoldComplete[a]], equationNode[HoldComplete[b]]}
 
-ptlToExprI[x_] := LeanConst[ToString[x], {}]
+equationSides[_] := equationFailure["The statement is not an equation."]
 
-(* Equation -> @Eq U lhs rhs *)
+equationLaw[HoldComplete[ForAll[{vars__}, body_]]] := With[{law = equationLaw[HoldComplete[body]]},
+    Append[law, "Variables" -> Join[equationNode /@ equationArguments[HoldComplete[vars]], law["Variables"]]]
+]
+
+equationLaw[HoldComplete[ForAll[var_Symbol, body_]]] := equationLaw[HoldComplete[ForAll[{var}, body]]]
+
+equationLaw[HoldComplete[Equal[a_, b_]]] := <|"Sides" -> equationSides[HoldForm[a == b]], "Variables" -> {}|>
+
+equationLaw[_] := equationFailure["Each hypothesis must give an equation or a universally quantified equation."]
+
+equationLaws[HoldComplete[{args___}]] := equationLaw /@ equationArguments[HoldComplete[args]]
+
+equationLaws[one_] := {equationLaw[one]}
+
+equationAtoms[terms_] := DeleteDuplicates[Cases[terms, _String, {0, Infinity}]]
+
+equationVars[terms_] := Select[equationAtoms[terms], MemberQ[$equationVariables, #]&]
+
+(* Solve first-order equalities for fresh copies of the cited lemmas'
+   variables. The variables in the stated result are rigid. *)
+equationUnify[constraints_List, variables_List] := Block[{todo = constraints, bindings = <||>, left, right, pair, rule},
+    While[todo =!= {},
+        pair = First[todo];
+        todo = Rest[todo];
+        {left, right} = pair;
+        If[left === right, Continue[]];
+        If[MemberQ[variables, right] && ! MemberQ[variables, left], {left, right} = {right, left}];
+        Which[
+            MemberQ[variables, left],
+                If[! FreeQ[right, left], Return[None, Block]];
+                rule = left -> right;
+                todo = todo /. rule;
+                bindings = ReplaceAll[#, rule]& /@ bindings;
+                AssociateTo[bindings, rule]
+            ,
+            ! AtomQ[left] && ! AtomQ[right] && Head[left] === Head[right] && Length[left] === Length[right],
+                todo = Join[Transpose[{List @@ left, List @@ right}], todo]
+            ,
+            True,
+                Return[None, Block]
+        ]
+    ];
+    bindings
+]
+
+equationFresh[lemma_, tag_, turn_] := With[{vars = lemma["Variables"], sides = lemma["Sides"]},
+    With[{fresh = (tag <> #& /@ vars)},
+        <|"Variables" -> fresh, "Sides" -> (If[turn === 1, sides, Reverse[sides]] /. Thread[vars -> fresh]), "Turn" -> turn, "Head" -> lemma["Head"]|>
+    ]
+]
+
+equationSubterm[term_, {}] := term
+
+equationSubterm[term_, path_List] := Fold[Function[{t, p}, If[! AtomQ[t] && IntegerQ[p] && 1 <= p <= Length[t], t[[p]], None]], term, path]
+
+equationReplace[_, {}, value_] := value
+
+equationReplace[term_, pos_List, value_] := ReplacePart[term, pos -> value]
+
+equationText[key_String] := key
+
+equationText[node_] := "(" <> StringRiffle[Prepend[Map[equationText, List @@ node], Head[node]], " "] <> ")"
+
+equationExpr[key_String] := LeanConst[key, {}]
+
+equationExpr[node_] := Fold[LeanApp, LeanConst[Head[node], {}], equationExpr /@ (List @@ node)]
 
 ptlMakeEq[lhs_, rhs_] := LeanApp[LeanApp[LeanApp[LeanConst["Eq", {LeanLevelSucc[LeanLevelZero[]]}], LeanConst["U", {}]], lhs], rhs]
 
-ptlEqToExpr[eq : Inactive[Equal][_, _]] := Block[{c = ptlCleanExpr[eq]},
-    ptlMakeEq[ptlToExprI[c[[1]]], ptlToExprI[c[[2]]]]
+equationType[law_] := Fold[Function[{type, name}, LeanForall[name, LeanConst["U", {}], type, "default"]], ptlMakeEq @@ (equationExpr /@ law["Sides"]), Reverse[law["Variables"]]]
+
+equationApply[head_, {}] := head
+
+equationApply["id", {term_}] := term
+
+equationApply[head_, args_List] := "(" <> StringRiffle[Prepend[args, head], " "] <> ")"
+
+equationSymm[term_String] := If[StringStartsQ[term, "(Eq.symm "], StringDrop[StringDrop[term, StringLength["(Eq.symm "]], -1], "(Eq.symm " <> term <> ")"]
+
+equationTrans[one_, two_] := "(Eq.trans " <> one <> " " <> two <> ")"
+
+equationProof[lemma_, bindings_, fallback_] := Block[{args, proof},
+    args = lemma["Variables"] /. Normal[bindings];
+    args = args /. v_String /; StringStartsQ[v, "$"] :> fallback;
+    proof = equationApply[lemma["Head"], equationText /@ args];
+    If[lemma["Turn"] === 1, proof, equationSymm[proof]]
 ]
 
-(* Wrap expression in forall binders: forall (x : U) (y : U), body *)
+equationCongruence[_, {}, proof_] := proof
 
-ptlWrapForall[{}, body_] := body
-
-ptlWrapForall[vars_List, body_] := Fold[LeanForall[#2, LeanConst["U", {}], #1, "default"]&, body, Reverse[vars]]
-
-(* ====== STRING CONVERTERS (for comparison and debug output) ====== *)
-
-Clear[ptlToStr];
-
-ptlToStr[CenterDot[a_, b_]] := StringTemplate["(`1` `2` `3`)"][ptlToStr[a], $ptl$cdot, ptlToStr[b]]
-
-ptlToStr[f_Symbol[args___]] := StringTemplate["(`1` `2`)"][f, StringRiffle[ptlToStr /@ {args}, " "]]
-
-ptlToStr[s_Symbol] := ToString[s]
-
-ptlToStr[x_] := ToString[x]
-
-ptlEqToStr[eq : Inactive[Equal][_, _]] := Block[{c = ptlCleanExpr[eq]},
-    StringTemplate["`1` = `2`"][ptlToStr[c[[1]]], ptlToStr[c[[2]]]]
+equationCongruence[term_, pos_, proof_] := With[{context = equationText[equationReplace[term, pos, "eqArg0"]]},
+    "(congrArg (fun (eqArg0 : U) => " <> context <> ") " <> proof <> ")"
 ]
 
-(* a variable is any symbol of the user's, whatever context the proof was found in, as a notebook's own *)
+equationOriented[1] = {1, -1}
 
-ptlGetVarsFromEq[eq_, sharedConstants_] := Block[{c = ptlCleanExpr[eq], allVars},
-    allVars = DeleteDuplicates @ Cases[c, s_Symbol /; Context[s] =!= "System`" :> ToString[s], Infinity];
-    Select[allVars, ! MemberQ[sharedConstants, #]&]
-]
+equationOriented[-1] = {-1, 1}
 
-(* ====== NAME HELPERS ====== *)
+equationOriented[_] := equationFailure["A cited orientation must be 1 or -1."]
 
-ptlAbbrev[tag_, n_] := Block[{s = ToString[tag]},
-    Switch[ s,
-        "CriticalPairLemma",
-            StringTemplate["CPL`1`"][n]
-        ,
-        "SubstitutionLemma",
-            StringTemplate["SL`1`"][n]
-        ,
-        "SubstitutionRule",
-            StringTemplate["SR`1`"][n]
-        ,
-        "Conclusion",
-            StringTemplate["Concl`1`"][n]
-        ,
-        "Axiom",
-            StringTemplate["Ax`1`"][n]
-        ,
-        "Hypothesis",
-            StringTemplate["Hyp`1`"][n]
-        ,
-        _,
-            StringTemplate["`1``2`"][s, n]
-    ]
-]
-
-ptlLeanRef[tag_[n_Integer]] := ptlAbbrev[tag, n]
-
-ptlLeanRef[x_] := ToString[x]
-
-ptlKeyToStr[Verbatim[Pattern][s_, Verbatim[Blank][]]] := Block[{cleaned},
-    cleaned = ptlCleanExpr[s];
-    ToString[cleaned]
-]
-
-ptlKeyToStr[s_Symbol] := Block[{cleaned},
-    cleaned = ptlCleanExpr[s];
-    ToString[cleaned]
-]
-
-ptlKeyToStr[x_] := ToString[x]
-
-ptlAssocToStr[a_Association] := StringRiffle[KeyValueMap[StringTemplate["`1` -> `2`"][ptlKeyToStr[#1], ptlToStr[ptlCleanExpr[#2]]]&, a], ", "]
-
-(* ====== POSITION -> CONV NAVIGATION ====== *)
-
-ptlPosToConv[{}] := ""
-
-ptlPosToConv[pos_List] := Block[{first, restStr},
-    first = If[Length[pos] > 0 && pos[[1]] == 1, "lhs", "rhs"];
-    restStr = StringRiffle[Map[StringTemplate["arg `1`"], Rest[pos]], "; "];
-    If[restStr === "", first, StringTemplate["`1`; `2`"][first, restStr]]
-]
-
-(* ====== BUILD ARGS (string, for tactic construction) ====== *)
-
-(* st is the state symbol; vars stored as st["lv", name] SubValues *)
-
-ptlLVLookup[st_, name_] := Block[{r = st["lv", name]},
-    If[ListQ[r], r, {}]
-]
-
-ptlBuildArgs[name_, assoc_Association, targetTag_String, lemmaVars_] := Block[{vars, vals, k, v, targetVars, keys},
-    vars = ptlLVLookup[lemmaVars, name];
-    targetVars = ptlLVLookup[lemmaVars, targetTag];
-    vals = First[
-        Last[Reap[
-            If[ Length[vars] == 0,
-                keys = Sort[Keys[assoc]];
-                Do[Sow[ptlToStr[ptlCleanExpr[assoc[k]]]], {k, keys}]
-                ,
-                Do[
-                    k = vars[[i]];
-                    v = Null;
-                    KeyValueMap[If[ptlKeyToStr[#1] == k, v = ptlToStr[ptlCleanExpr[#2]]]&, assoc];
-                    If[v === Null, If[MemberQ[targetVars, k], v = k, v = If[Length[targetVars] > 0, targetVars[[1]], "_"]]];
-                    Sow[v];
-                    ,
-                    {i, 1, Length[vars]}
-                ]
-            ]
-        ]]
-        ,
-        {}
-    ];
-    StringTemplate[" `1`"][StringRiffle[vals, " "]]
-]
-
-(* Expression tree version: builds LeanApp chain for lemma+args *)
-
-ptlBuildSrcExpr[name_, assoc_Association, targetTag_String, lemmaVars_] := Block[{vars, argExprs, k, v, targetVars, keys, usedKeys},
-    vars = ptlLVLookup[lemmaVars, name];
-    targetVars = ptlLVLookup[lemmaVars, targetTag];
-    argExprs = First[
-        Last[Reap[
-            If[ Length[vars] == 0,
-                (* Unknown lemma vars: use target vars as base, substitute from assoc, then append any extra assoc
-                   entries not yet used *)
-                usedKeys = First[
-                    Last[Reap[
-                        If[ Length[targetVars] > 0,
-                            Do[
-                                v = Null;
-                                KeyValueMap[
-                                    If[ ptlKeyToStr[#1] == tv,
-                                        v = ptlToExprI[ptlCleanExpr[#2]];
-                                        Sow[#1, "used"]
-                                    ]&
-                                    ,
-                                    assoc
-                                ];
-                                Sow[If[v === Null, LeanConst[tv, {}], v], "arg"];
-                                ,
-                                {tv, targetVars}
-                            ]
-                        ]
-                        ,
-                        "used"
-                    ]]
-                    ,
-                    {}
-                ];
-                (* Add remaining assoc entries not matched by target vars *)
-                keys = Select[Sort[Keys[assoc]], ! MemberQ[usedKeys, #]&];
-                Do[Sow[ptlToExprI[ptlCleanExpr[assoc[k]]], "arg"], {k, keys}]
-                ,
-                Do[
-                    k = vars[[i]];
-                    v = Null;
-                    KeyValueMap[If[ptlKeyToStr[#1] == k, v = ptlToExprI[ptlCleanExpr[#2]]]&, assoc];
-                    If[v === Null, If[MemberQ[targetVars, k], v = LeanConst[k, {}], v = LeanConst[If[Length[targetVars] > 0, targetVars[[1]], "_"], {}]]];
-                    Sow[v, "arg"];
-                    ,
-                    {i, 1, Length[vars]}
-                ]
-            ]
-            ,
-            "arg"
-        ]]
-        ,
-        {}
-    ];
-    Fold[LeanApp, LeanConst[name, {}], argExprs]
-]
-
-(* Conv path as list of strings *)
-
-ptlPosToConvList[{}] := {}
-
-ptlPosToConvList[pos_List] := Block[{first, rest},
-    first = If[Length[pos] > 0 && pos[[1]] == 1, "lhs", "rhs"];
-    rest = Map[StringTemplate["arg `1`"], Rest[pos]];
-    Prepend[rest, first]
-]
-
-(* ====== STEP PROCESSOR ====== *)
-
-Clear[ptlProcessStep];
-
-(* Axiom/Hypothesis definition -- builds type expression tree *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_Integer], eq : Inactive[Equal][_, _]]], st_] := Block[{tagStr = ptlAbbrev[tag, n], vars = ptlGetVarsFromEq[eq, st["sharedConstants"]], typeExpr},
-    st["lv", tagStr] = vars;
-    typeExpr = ptlWrapForall[vars, ptlEqToExpr[eq]];
-    If[ ToString[tag] === "Hypothesis",
-        st["finalTypeExpr"] = typeExpr;
-        st["finalVars"] = vars
-    ];
-    (* Store declaration *)
-    AppendTo[st["decls"], tagStr];
-    st["term", tagStr] = <|"Name" -> tagStr, "Kind" -> "axiom", "_TypeExpr" -> typeExpr|>;
-    Nothing
-]
-
-(* SubstitutionRule = Reverse[src] /. assoc *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], ReplaceAll[Reverse[src_], assoc_Association]]], st_] /; ToString[tag] === "SubstitutionRule" := (
-    st["currentSR"] = <|"name" -> ptlLeanRef[src], "reversed" -> True, "assoc" -> assoc|>;
-    Nothing
-)
-
-(* SubstitutionRule = src /. assoc *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], ReplaceAll[src_, assoc_Association]]], st_] /; ToString[tag] === "SubstitutionRule" := (
-    st["currentSR"] = <|"name" -> ptlLeanRef[src], "reversed" -> False, "assoc" -> assoc|>;
-    Nothing
-)
-
-(* SubstitutionRule = Rule[src[[1]], ...] *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], Rule[Part[src_, 1], ReplaceAll[_, assoc_Association]]]], st_] /; ToString[tag] === "SubstitutionRule" := (
-    st["currentSR"] = <|"name" -> ptlLeanRef[src], "reversed" -> False, "assoc" -> assoc|>;
-    Nothing
-)
-
-(* SubstitutionRule = Rule[src[[2]], ...] (Reverse) *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], Rule[Part[src_, 2], ReplaceAll[_, assoc_Association]]]], st_] /; ToString[tag] === "SubstitutionRule" := (
-    st["currentSR"] = <|"name" -> ptlLeanRef[src], "reversed" -> True, "assoc" -> assoc|>;
-    Nothing
-)
-
-(* SubstitutionRule = bare value *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], _]], st_] /; ToString[tag] === "SubstitutionRule" := (
-    st["currentSR"] = <|"name" -> "?prev", "reversed" -> False, "assoc" -> <||>|>;
-    Nothing
-)
-
-(* CPL/SL instantiation: tag = Reverse[src] /. assoc *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], ReplaceAll[Reverse[src_], assoc_Association]]], st_] := (
-    st["pendingSource"] = <|"name" -> ptlLeanRef[src], "reversed" -> True, "assoc" -> assoc|>;
-    Nothing
-)
-
-(* CPL/SL instantiation: tag = src /. assoc *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], ReplaceAll[src_, assoc_Association]]], st_] := (
-    st["pendingSource"] = <|"name" -> ptlLeanRef[src], "reversed" -> False, "assoc" -> assoc|>;
-    Nothing
-)
-
-(* ReplacePart at position *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], ReplacePart[src_, _, pos_List]]], st_] := (
-    st["pendingPos"] = pos;
-    If[st["pendingSource"] === None, st["pendingSource"] = <|"name" -> ptlLeanRef[src], "reversed" -> False, "assoc" -> <||>|>];
-    Nothing
-)
-
-(* ReplaceAt extractRuleFromArg *)
-
-SetAttributes[ptlExtractRule, HoldFirst];
-
-ptlExtractRule[rule_, st_] := Block[{held = HoldComplete[rule]},
-    Which[
-        MatchQ[held, HoldComplete[Apply[Rule, Reverse[_[_Integer]]]]],
-            With[{ref = held[[1, 2, 1]]},
-                st["currentSR"] = <|"name" -> ptlLeanRef[ref], "reversed" -> True, "assoc" -> <||>|>
-            ]
-        ,
-        MatchQ[held, HoldComplete[Apply[Rule, _[_Integer]]]],
-            With[{ref = held[[1, 2]]},
-                st["currentSR"] = <|"name" -> ptlLeanRef[ref], "reversed" -> False, "assoc" -> <||>|>
-            ]
-        ,
-        MatchQ[held, HoldComplete[_[_Integer]]] && ToString[held[[1, 0]]] === "SubstitutionRule",
-            Null
-        ,
-        True,
-            Null
-    ]
-]
-
-(* ReplaceAt with Reverse at position *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], ReplaceAt[Reverse[src_], rule_, pos_List]]], st_] := (
-    st["pendingPos"] = pos;
-    st["pendingSource"] = <|"name" -> ptlLeanRef[src], "reversed" -> True, "assoc" -> <||>|>;
-    ptlExtractRule[rule, st];
-    Nothing
-)
-
-(* ReplaceAt at position *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], ReplaceAt[src_, rule_, pos_List]]], st_] := (
-    st["pendingPos"] = pos;
-    st["pendingSource"] = <|"name" -> ptlLeanRef[src], "reversed" -> False, "assoc" -> <||>|>;
-    ptlExtractRule[rule, st];
-    Nothing
-)
-
-(* ReplaceAt with Reverse and ReplaceAll *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], ReplaceAll[ReplaceAt[Reverse[src_], rule_, pos_List], assoc_Association]]], st_] := (
-    st["pendingPos"] = pos;
-    st["pendingSource"] = <|"name" -> ptlLeanRef[src], "reversed" -> True, "assoc" -> assoc|>;
-    Nothing
-)
-
-(* ReplaceAt with ReplaceAll *)
-
-ptlProcessStep[HoldComplete[Set[tag_[n_], ReplaceAll[ReplaceAt[src_, rule_, pos_List], assoc_Association]]], st_] := (
-    st["pendingPos"] = pos;
-    st["pendingSource"] = <|"name" -> ptlLeanRef[src], "reversed" -> False, "assoc" -> assoc|>;
-    Nothing
-)
-
-(* ConfirmAssert: EMIT THEOREM with expression tree type + structured tactic *)
-
-ptlProcessStep[HoldComplete[ConfirmAssert[lhs_ === eq : Inactive[Equal][_, _]]], st_] := Block[{tag, vars, tactic, srcExpr, rwRuleExpr, tacSteps, convNav, nonTrivial, assocKeys, allCovered, typeExpr},
-    tag = ptlAbbrev[Head[lhs], lhs[[1]]];
-    vars = ptlGetVarsFromEq[eq, st["sharedConstants"]];
-    st["lv", tag] = vars;
-    (* Build type as expression tree *)
-    typeExpr = ptlWrapForall[vars, ptlEqToExpr[eq]];
-    (* Build tactic as structured LeanTactic *)
-    tactic = If[ st["pendingSource"] =!= None,
-        (* Build srcExpr: lemma applied to args *)
-        srcExpr = ptlBuildSrcExpr[st["pendingSource"]["name"], st["pendingSource"]["assoc"], tag, st];
-        srcReversed = TrueQ[st["pendingSource"]["reversed"]];
-        (* Enrich bare-const srcExpr with target vars for universally-quantified proofs *)
-        If[MatchQ[srcExpr, _LeanConst] && Length[vars] > 0, srcExpr = Fold[LeanApp, srcExpr, LeanConst[#, {}]& /@ vars]];
-        (* Wrap reversed source with .symm *)
-        If[srcReversed, srcExpr = LeanApp[LeanConst["Eq.symm", {LeanLevelSucc[LeanLevelZero[]]}], srcExpr]];
-        (* Build rewrite rule expression *)
-        {rwRuleExpr, tacSteps} = If[ st["currentSR"] =!= None,
-            Block[{name, rev, assoc, srcVars, srExpr, assocKeys, allCovered},
-                name = st["currentSR"]["name"];
-                rev = st["currentSR"]["reversed"];
-                assoc = st["currentSR"]["assoc"];
-                srcVars = ptlLVLookup[st, name];
-                (* Check if ALL source vars are explicitly mapped in the assoc *)
-                assocKeys = ptlKeyToStr /@ Keys[assoc];
-                allCovered = Length[srcVars] > 0 && ContainsAll[assocKeys, srcVars];
-                If[ allCovered,
-                    (* All vars covered: instantiate via have sr, but validate scope *)
-                    srExpr = ptlBuildSrcExpr[name, assoc, tag, st];
-                    (* Check all assoc values reference in-scope vars only *)
-                    Block[{assocVals, inScope = True},
-                        assocVals = ptlToStr[ptlCleanExpr[#]]& /@ Values[assoc];
-                        inScope = AllTrue[assocVals, (StringLength[#] <= 1 && MemberQ[vars, #]) || StringLength[#] > 1&];
-                        If[ ! inScope,
-                            (* Out-of-scope var in assoc: bare name + simp only *)
-                            {If[rev, LeanApp[LeanConst["Eq.symm", {LeanLevelSucc[LeanLevelZero[]]}], LeanConst[name, {}]], LeanConst[name, {}]], {}}
-                            ,
-                            If[rev, srExpr = LeanApp[LeanConst["Eq.symm", {LeanLevelSucc[LeanLevelZero[]]}], srExpr]];
-                            {LeanConst["sr", {}], {LeanTactic["have", "sr", srExpr]}}
-                        ]
-                    ]
-                    ,
-                    (* Partial/empty assoc: bare name for simp only *)
-                    {If[rev, LeanApp[LeanConst["Eq.symm", {LeanLevelSucc[LeanLevelZero[]]}], LeanConst[name, {}]], LeanConst[name, {}]], {}}
-                ]
-            ]
-            ,
-            {None, {}}
-        ];
-        (* Build body tactic:
-           case 1: pos + rwRule -> conv at h => nav; simp only [name]
-           case 2: no pos + preamble -> rw [sr] at h
-           case 3: no pos + bare     -> nth_rewrite 1 [rwRule] at h
-           case 4: no rwRule -> exact srcExpr *)
-        Block[{bodyTac, srName},
-            bodyTac = If[ rwRuleExpr =!= None && st["pendingPos"] =!= None,
-                (* Case 1: conv + simp only with bare name for positional rewrite *)
-                srName = st["currentSR"]["name"];
-                Block[{
-                    convNav = ptlPosToConvList[st["pendingPos"]], nameExpr = If[st["currentSR"]["reversed"], LeanApp[LeanConst["Eq.symm", {LeanLevelSucc[LeanLevelZero[]]}], LeanConst[srName, {}]], LeanConst[srName, {}]]
-                },
-                    {LeanTactic["have", "h", srcExpr], LeanTactic["conv", "h", convNav, LeanTactic["simp", {nameExpr}]], LeanTactic["exact", LeanConst["h", {}]]}
-                ]
-                ,
-                If[ rwRuleExpr =!= None,
-                    If[ Length[tacSteps] > 0,
-                        (* Case 2: preamble, no position -> rw [sr] at h *)
-                        Join[tacSteps, {LeanTactic["have", "h", srcExpr], LeanTactic["rw", {rwRuleExpr}, "h"], LeanTactic["exact", LeanConst["h", {}]]}]
-                        ,
-                        (* Case 3: bare, no position -> nth_rewrite 1 [rwRule] at h *)
-                        {LeanTactic["have", "h", srcExpr], LeanTactic["nth_rewrite", 1, {rwRuleExpr}, "h"], LeanTactic["exact", LeanConst["h", {}]]}
-                    ]
-                    ,
-                    (* Case 4: no rwRule -> exact srcExpr *)
-                    {LeanTactic["exact", srcExpr]}
-                ]
-            ];
-            If[Length[vars] > 0, bodyTac = Prepend[bodyTac, LeanTactic["intro", vars]]];
-            LeanTactic[bodyTac]
-        ]
-        ,
-        LeanTactic["sorry"]
-    ];
-    If[ StringStartsQ[tag, "Concl"],
-        st["currentSR"] = None;
-        st["pendingSource"] = None;
-        st["pendingPos"] = None;
-        Return[Nothing]
-    ];
-    st["currentSR"] = None;
-    st["pendingSource"] = None;
-    st["pendingPos"] = None;
-    If[StringStartsQ[tag, "Hyp"], Return[Nothing]];
-    st["finalLemma"] = tag;
-    st["finalLemmaTypeExpr"] = typeExpr;
-    st["finalLemmaVars"] = vars;
-    (* Store theorem declaration *)
-    AppendTo[st["decls"], tag];
-    st["term", tag] = <|"Name" -> tag, "Kind" -> "theorem", "_TypeExpr" -> typeExpr, "_Tactic" -> tactic|>;
-    Nothing
-]
-
-(* ConfirmAssert with Extract *)
-
-ptlProcessStep[HoldComplete[ConfirmAssert[Extract[_, _] === Part[src_, 1]]], st_] := (
-    If[st["currentSR"] === None, st["currentSR"] = <|"name" -> ptlLeanRef[src], "reversed" -> False, "assoc" -> <||>|>];
-    Nothing
-)
-
-ptlProcessStep[HoldComplete[ConfirmAssert[Extract[_, _] === Part[src_, 2]]], st_] := (
-    If[st["currentSR"] === None, st["currentSR"] = <|"name" -> ptlLeanRef[src], "reversed" -> True, "assoc" -> <||>|>];
-    Nothing
-)
-
-ptlProcessStep[HoldComplete[ConfirmAssert[_ === _]], _] := Nothing
-
-ptlProcessStep[HoldComplete[If[_, _, _]], _] := Nothing
-
-ptlProcessStep[x_HoldComplete, _] := Nothing
-
-(* ====== MAIN PUBLIC FUNCTION ====== *)
-
-ProofToLean::sorry = "The proofs of `1` are sorry: the steps of the proof object that give them have no translation to Lean yet."
-
-(* the arity of each operator applied in the terms, into the opArities of ProofToLean: an applied symbol that is
-   not excluded, and not a one-letter System symbol *)
-recordOperatorArities[terms_List, excluded_List] := Cases[
-    terms,
-    f_Symbol[args___] /; ! MemberQ[excluded, ToString[f]] && (StringLength[ToString[f]] > 1 || Context[f] =!= "System`") :> (opArities[ToString[f]] = Length[{args}]),
-    Infinity
-]
-
-ProofToLean[proof_] := Block[{pf, step, st, opArities, hasCenterDot, allConstants, finalGoalType, envData, src, env},
-    pf = proof["ProofFunction"];
-    (* State -- bare symbol with DownValues for mutation *)
-    st["currentSR"] = None;
-    st["pendingSource"] = None;
-    st["pendingPos"] = None;
-    st["finalLemma"] = "sorry";
-    st["finalLemmaTypeExpr"] = None;
-    st["finalLemmaVars"] = {};
-    st["sharedConstants"] = {};
-    st["finalTypeExpr"] = None;
-    st["finalVars"] = {};
-    st["decls"] = {};
-    (* Check if UnformalizeSymbols is available *)
-    $ptlHasUnformalize = Quiet @ Check[
-        ResourceFunction["UnformalizeSymbols"];
-        True
-        ,
-        False
-    ];
-    (* Detect operators: any applied symbol that is not a Lean or Wolfram Language builtin *)
-    opArities = Association[];
-    hasCenterDot = Length[Cases[pf, _CenterDot, Infinity]] > 0;
-    With[{
-        excluded = {
-            "Blank",
-            "Pattern",
-            "Inactive",
-            "Equal",
-            "ReplaceAll",
-            "Rule",
-            "Module",
-            "Set",
-            "CompoundExpression",
-            "List",
-            "Condition",
-            "HoldComplete",
-            "Hold",
-            "Alternatives",
-            "Optional",
-            "Repeated"
-        }
-    },
-        Cases[pf, Inactive[Equal][lhs_, rhs_] :> recordOperatorArities[{lhs, rhs}, excluded], Infinity]
-    ];
-    (* Shared constants *)
-    allConstants = Association[];
-    Cases[
-        pf
-        ,
-        Inactive[Equal][lhs_, rhs_] :> Cases[
-            {lhs, rhs}
-            ,
-            s_Symbol /; ! MemberQ[
-                {
-                    "Blank",
-                    "Pattern",
-                    "Inactive",
-                    "Equal",
-                    "ReplaceAll",
-                    "Rule",
-                    "Module",
-                    "Set",
-                    "CompoundExpression",
-                    "List",
-                    "Condition",
-                    "HoldComplete",
-                    "Hold",
-                    "Alternatives",
-                    "Optional",
-                    "Repeated",
-                    "True",
-                    "False",
-                    "Null"
-                }
-                ,
-                ToString[s]
-            ] && ! KeyExistsQ[opArities, ToString[s]] :> (allConstants[ToString[s]] = True)
-            ,
-            Infinity
-        ]
-        ,
-        Infinity
-    ];
-    st["sharedConstants"] = Select[Keys[allConstants], StringLength[#] > 1&];
-    (* Process steps *)
+(* A critical pair rewrites the common overlap once at the root and once
+   beneath it. A substitution instead rewrites one side of an equation. *)
+equationInference[left_, right_, sides_, where_List, side_Integer, critical_, turns_List] := Block[{first, second, before, pattern, after, vars, overlap, result, values, field, root, changed, fallback, proof1, proof2, value},
+    fallback = First[equationAtoms[sides], None];
+    If[fallback === None, equationFailure["No term is available to instantiate a premise."]];
     Do[
-        step = Quiet @ Extract[pf, {2, 1, 2, i}, HoldComplete];
-        If[! MatchQ[step, _HoldComplete], Break[]];
-        ptlProcessStep[step, st];
-        ,
-        {i, 500}
-    ];
-    (* Add FinalGoal theorem *)
-    finalGoalType = If[st["finalLemmaTypeExpr"] =!= None, st["finalLemmaTypeExpr"], ptlWrapForall[st["finalLemmaVars"], st["finalTypeExpr"]]];
-    AppendTo[st["decls"], "FinalGoal"];
-    st["term", "FinalGoal"] = <|
-        "Name" -> "FinalGoal"
-        ,
-        "Kind" -> "theorem"
-        ,
-        "_TypeExpr" -> finalGoalType
-        ,
-        "_Tactic" -> With[{exactTac = LeanTactic["exact", Fold[LeanApp, LeanConst[st["finalLemma"], {}], LeanConst[#, {}]& /@ st["finalLemmaVars"]]]},
-            If[Length[st["finalLemmaVars"]] > 0, LeanTactic[{LeanTactic["intro", st["finalLemmaVars"]], exactTac}], LeanTactic[{exactTac}]]
+        first = equationFresh[left, "$left", a];
+        second = equationFresh[right, "$right", b];
+        before = first["Sides"];
+        pattern = second["Sides"];
+        field = If[critical, 1, side];
+        overlap = equationSubterm[before[[field]], where];
+        If[overlap === None, Continue[]];
+        changed = equationReplace[before[[field]], where, Last[pattern]];
+        result = If[critical, {Last[before], changed}, ReplacePart[before, field -> changed]];
+        vars = Join[first["Variables"], second["Variables"]];
+        Do[
+            after = If[reverse, Reverse[sides], sides];
+            values = equationUnify[{{overlap, First[pattern]}, {First[result], First[after]}, {Last[result], Last[after]}}, vars];
+            If[values === None, Continue[]];
+            root = before[[field]] /. Normal[values];
+            root = root /. v_String /; StringStartsQ[v, "$"] :> fallback;
+            proof1 = equationProof[first, values, fallback];
+            proof2 = equationCongruence[root, where, equationProof[second, values, fallback]];
+            value = Which[
+                critical,
+                    equationTrans[equationSymm[proof1], proof2]
+                ,
+                field === 1,
+                    equationTrans[equationSymm[proof2], proof1]
+                ,
+                True,
+                    equationTrans[proof1, proof2]
+            ];
+            Return[If[reverse, equationSymm[value], value], Block]
+            ,
+            {reverse, {False, True}}
         ]
-    |>;
-    (* a step that has no translation yet leaves its theorem proved by sorry, which the user must hear of *)
-    With[{unproved = Select[st["decls"], ! FreeQ[st["term", #]["_Tactic"], "sorry"]&]},
-        If[unproved =!= {}, Message[ProofToLean::sorry, unproved]]
+        ,
+        {a, equationOriented[First[turns]]}
+        ,
+        {b, equationOriented[Last[turns]]}
     ];
-    (* Build LeanEnvironment with expression tree types *)
-    envData = <||>;
-    Do[envData[name] = LeanTerm[st["term", name]];, {name, st["decls"]}];
-    (* Store metadata *)
-    envData["_Preamble"] = <|"Imports" -> {}, "TypeAxiom" -> "U", "Operators" -> opArities, "CenterDot" -> hasCenterDot, "SharedConstants" -> Sort[st["sharedConstants"]]|>;
-    envData["_DeclOrder"] = st["decls"];
-    (* Generate source and compile *)
-    env = LeanEnvironment[envData];
-    src = LeanExportString[env];
-    envData["_Source"] = src;
-    (* Source is stored -- native compilation deferred to LeanState on demand *)
-    LeanEnvironment[envData]
+    equationFailure["The cited equations do not derive this statement at the recorded position."]
 ]
+
+equationLambda[{}, body_] := body
+
+equationLambda[vars_List, body_] := "(fun (" <> StringRiffle[vars, " "] <> " : U) => " <> body <> ")"
+
+(* FindEquationalProof can reorder laws, reverse an equality, and choose
+   different formal variables. Match the actual sides, never the row number. *)
+equationAxiom[sides_, laws_] := Block[{fresh, values, proof, vars = equationVars[sides]},
+    Do[
+        fresh = equationFresh[law, "$law", turn];
+        values = equationUnify[Transpose[{fresh["Sides"], sides}], fresh["Variables"]];
+        If[ AssociationQ[values],
+            proof = equationProof[fresh, values, First[equationAtoms[sides]]];
+            Return[<|"Head" -> equationLambda[vars, proof], "Variables" -> vars, "Sides" -> sides, "Premise" -> law["Head"]|>, Block]
+        ]
+        ,
+        {law, laws}
+        ,
+        {turn, {1, -1}}
+    ];
+    equationFailure["The axiom is not an instance of an original premise."]
+]
+
+equationHypothesis[sides_, goal_] := Block[{target, values},
+    Do[
+        target = If[turn === 1, goal["Sides"], Reverse[goal["Sides"]]];
+        values = equationUnify[Transpose[{sides, target}], equationVars[sides]];
+        If[AssociationQ[values], Return[<|"Goal" -> True, "Head" -> If[turn === 1, "id", "Eq.symm"], "Variables" -> {}, "Sides" -> target, "Instantiation" -> Normal[values]|>, Block]]
+        ,
+        {turn, {1, -1}}
+    ];
+    equationFailure["The hypothesis is not the stated goal."]
+]
+
+equationDeclaration[name_, result_, extra_, proof_, base_] := Block[{binders, type, names, script},
+    binders = Join[base, extra];
+    names = Join[First /@ binders, result["Variables"]];
+    type = Fold[LeanForall[First[#2], Last[#2], #1, "default"]&, equationType[result], Reverse[binders]];
+    script = {If[names === {}, Nothing, LeanTactic["intro", names]], LeanTactic["exact " <> proof]};
+    LeanTerm[<|"Name" -> name, "Kind" -> "theorem", "_TypeExpr" -> type, "_Tactic" -> LeanTactic[script]|>]
+]
+
+(* The symbolic tactic starts from the fully quantified type. In source,
+   give the same telescope in the theorem header so Lean opens it at once.
+   The tactic trace then has one inference per derived equation instead
+   of a chain of goals reintroducing all the laws at every step. *)
+equationSource[name_, type_, LeanTactic[{LeanTactic["intro", names_List], tactic_LeanTactic}]] := Block[{body = type, binders = CreateDataStructure["DynamicArray"]},
+    Do[
+        If[! MatchQ[body, LeanForall[variable, _, _, "default"]], Return[$Failed, Block]];
+        binders["Append", binderSource[variable, leanSource[body[[2]]], "default"]];
+        body = body[[3]]
+        ,
+        {variable, names}
+    ];
+    "theorem " <> name <> " " <> StringRiffle[Normal[binders], " "] <> " : " <> leanSource[body] <> " := by\n" <> tacticSource[tactic] <> "\n"
+]
+
+equationSource[name_, type_, LeanTactic[{tactic_LeanTactic}]] := "theorem " <> name <> " : " <> leanSource[type] <> " := by\n" <> tacticSource[tactic] <> "\n"
+
+equationSource[_, _, _] := $Failed
+
+equationStepName[{"Conclusion", _}] := "FinalGoal"
+
+equationStepName[{"SubstitutionLemma", n_Integer}] := "SL" <> ToString[n]
+
+equationStepName[{"CriticalPairLemma", n_Integer}] := "CPL" <> ToString[n]
+
+equationStepName[_] := equationFailure["Unknown proof step."]
+
+(* A row deriving a simplified goal from the hypothesis is a backwards
+   implication. Prove that the new goal implies the original one. At the
+   conclusion the last two sides must coincide, so reflexivity discharges it.
+   In particular the hypothesis is never introduced as an axiom. *)
+equationGoalStep[input_, construct_, result_, facts_, conclusion_] := Block[{sides, reduced, next, proof, substitutions = input["Instantiation"]},
+    sides = result /. substitutions;
+    If[conclusion && First[sides] =!= Last[sides], equationFailure["The conclusion does not close by reflexivity."]];
+    next = If[conclusion, "(rfl : " <> equationText[First[sides]] <> " = " <> equationText[Last[sides]] <> ")", "eqNext"];
+    reduced = <|"Head" -> next, "Sides" -> sides, "Variables" -> {}|>;
+    proof = equationInference[reduced, construct, input["Sides"], facts["Position"], facts["Side"], False, {facts["InputOrientation"], -facts["Orientation"]}];
+    <|"Goal" -> True, "Instantiation" -> substitutions, "Sides" -> sides, "Variables" -> {}, "Proof" -> equationApply[input["Head"], {proof}]|>
+]
+
+equationDerive[key_, sides_, facts_, premises_] := Block[{critical = First[key] === "CriticalPairLemma", turns, input, construct, term},
+    {input, construct} = premises;
+    If[! AllTrue[premises, AssociationQ] || TrueQ[construct["Goal"]], equationFailure["Unknown or circular premise."]];
+    If[! MatchQ[facts["Position"], {___Integer}] || ! MemberQ[{1, 2}, If[critical, 1, facts["Side"]]], equationFailure["A substitution needs a valid path and side."]];
+    If[TrueQ[input["Goal"]] && ! critical, Return[equationGoalStep[input, construct, sides, facts, First[key] === "Conclusion"], Block]];
+    If[TrueQ[input["Goal"]] || First[key] === "Conclusion", equationFailure["A conclusion must discharge the hypothesis."]];
+    turns = If[critical, {facts["Orientation"], facts["MatchingOrientation"]}, {facts["InputOrientation"], facts["Orientation"]}];
+    term = equationInference[input, construct, sides, facts["Position"], Lookup[facts, "Side", 1], critical, turns];
+    <|"Variables" -> equationVars[sides], "Sides" -> sides, "Proof" -> term|>
+]
+
+equationGraph[rows_, goal_, laws_, base_] := Block[{lemmas = <||>, declarations = <||>, links = <||>, row, facts, sides, inputs, name, extra, result, lemma, conclusion, link},
+    Do[
+        $equationKey = key;
+        row = rows[key];
+        If[! MatchQ[key, {_String, _Integer}] || ! AssociationQ[row], equationFailure["Invalid equation or step identifier."]];
+        facts = row["Proof"];
+        sides = equationSides[row["Statement"]];
+        lemma = Switch[ First[key],
+            "Axiom",
+                equationAxiom[sides, laws]
+            ,
+            "Hypothesis",
+                equationHypothesis[sides, goal]
+            ,
+            _,
+                name = equationStepName[key];
+                If[! AssociationQ[facts], equationFailure["Missing inference data."]];
+                conclusion = First[key] === "Conclusion";
+                inputs = If[First[key] === "CriticalPairLemma", {facts["Construct"], facts["MatchingConstruct"]}, {facts["Input"], facts["Construct"]}];
+                result = equationDerive[key, sides, facts, lemmas /@ inputs];
+                extra = If[TrueQ[result["Goal"]] && ! conclusion, {{"eqNext", equationType[result]}}, {}];
+                link = Join[<|"Key" -> key, "Inputs" -> inputs|>, KeyTake[facts, {"Position", "Side", "Orientation", "InputOrientation", "MatchingOrientation"}]];
+                AssociateTo[links, name -> link];
+                AssociateTo[declarations, name -> equationDeclaration[name, If[TrueQ[result["Goal"]], goal, result], extra, result["Proof"], base]];
+                Append[KeyDrop[result, "Proof"], "Head" -> equationApply[name, First /@ base]]
+        ];
+        AssociateTo[lemmas, key -> lemma];
+        If[First[key] === "Conclusion", Break[]]
+        ,
+        {key, Keys[rows]}
+    ];
+    If[! KeyExistsQ[declarations, "FinalGoal"], equationFailure["The proof does not reach a conclusion."]];
+    Join[declarations, <|"_DeclOrder" -> Keys[declarations], "_ProofObjectLinks" -> links|>]
+]
+
+ProofToLean[proof : HoldPattern[ProofObject["EquationalLogic", rawGoal_, laws_, meta_Association]]] := Catch[
+    Block[{
+        $equationKey = "Statement",
+        $equationNames = <||>,
+        $equationIdentifiers = <||>,
+        $equationOperations = <||>,
+        $equationVariables,
+        goals,
+        goal,
+        premises,
+        constants,
+        variables,
+        names,
+        base,
+        rows,
+        data,
+        source
+    },
+        goals = equationLaws[HoldComplete[rawGoal]];
+        If[Length[goals] =!= 1, equationFailure["Give an equational proof of one statement."]];
+        premises = MapIndexed[Append[#1, "Head" -> "Ax" <> ToString[First[#2]]]&, equationLaws[HoldComplete[laws]]];
+        $equationVariables = With[{vars = meta["Variables"]},
+            equationNode /@ equationArguments[HoldComplete[vars] /. HoldComplete[{v___}] :> HoldComplete[v]]
+        ];
+        variables = DeleteDuplicates[Join[First[goals]["Variables"], equationVars[First[goals]["Sides"]]]];
+        names = Table["eqArg" <> ToString[i], {i, Length[variables]}];
+        goal = <|"Variables" -> {}, "Sides" -> (First[goals]["Sides"] /. Thread[variables -> names])|>;
+        constants = DeleteDuplicates[Join[equationAtoms[goal["Sides"]], Catenate[Complement[equationAtoms[#["Sides"]], #["Variables"]]& /@ premises]]];
+        If[Intersection[constants, Keys[$equationOperations]] =!= {}, equationFailure["A name occurs both as an operation and a parameter."]];
+        base = Join[{#, LeanConst["U", {}]}& /@ constants, {#["Head"], equationType[#]}& /@ premises];
+        rows = Normal[proof["ProofDataset"]];
+        If[! AssociationQ[rows], equationFailure["No equation graph is available."]];
+        data = equationGraph[rows, goal, premises, base];
+        AssociateTo[data, "_Preamble" -> <|"TypeAxiom" -> "U", "Operators" -> $equationOperations|>];
+        source = LeanExportString[LeanEnvironment[data]];
+        LeanEnvironment[Append[data, "_Source" -> source]]
+    ]
+    ,
+    $equationFailure
+]
+
+ProofToLean[_ProofObject] := Failure["EquationalProof", <|"MessageTemplate" -> "Expected an equational ProofObject."|>]
 
 End[];
 
