@@ -972,17 +972,20 @@ tableLeaf[position_Integer] := Switch[ kinds[[position]],
 (* the nodes at positions, all of one depth, each kind at once *)
 tableConstantName[id_Integer] := Lookup[heldNames, id, heldNames[id] = HoldComplete @@ {constantName[strings[[id]]]}]
 
+(* Gather each kind's node positions once. Applications, for example, need
+   only the function and argument columns. Restore the original depth order
+   so the terms and the compiled kernel's seed stay aligned. *)
 tableLevelTerms[positions_List] := Block[
-    {a = as[[positions]], b = bs[[positions]], c = cs[[positions]], d = ds[[positions]], values = ConstantArray[Null, Length[positions]]},
-    KeyValueMap[Function[{kind, i}, values[[i]] = tableNodes[kind, a[[i]], b[[i]], c[[i]], d[[i]]]], PositionIndex[kinds[[positions]]]];
+    {values = ConstantArray[Null, Length[positions]]},
+    KeyValueMap[Function[{kind, i}, values[[i]] = tableNodes[kind, positions[[i]]]], PositionIndex[kinds[[positions]]]];
     values
 ]
 
-tableNodes[3, a_, b_, _, _] := MapThread[application, {tableTerms[a], tableTerms[b]}]
-tableNodes[4, a_, b_, c_, d_] := MapThread[lambda, {binderNames[[a]], tableTerms[b], tableTerms[c], binders[[d + 1]]}]
-tableNodes[5, a_, b_, c_, d_] := MapThread[forall, {binderNames[[a]], tableTerms[b], tableTerms[c], binders[[d + 1]]}]
-tableNodes[6, a_, b_, c_, d_] := MapThread[let, {binderNames[[a]], tableTerms[b], tableTerms[c], tableTerms[d]}]
-tableNodes[9, a_, b_, c_, _] := MapThread[projection, {Function[id, HoldComplete @@ {constantName[strings[[id]]]}] /@ a, b, tableTerms[c]}]
+tableNodes[3, at_List] := MapThread[application, {tableTerms[as[[at]]], tableTerms[bs[[at]]]}]
+tableNodes[4, at_List] := MapThread[lambda, {binderNames[[as[[at]]]], tableTerms[bs[[at]]], tableTerms[cs[[at]]], binders[[ds[[at]] + 1]]}]
+tableNodes[5, at_List] := MapThread[forall, {binderNames[[as[[at]]]], tableTerms[bs[[at]]], tableTerms[cs[[at]]], binders[[ds[[at]] + 1]]}]
+tableNodes[6, at_List] := MapThread[let, {binderNames[[as[[at]]]], tableTerms[bs[[at]]], tableTerms[cs[[at]]], tableTerms[ds[[at]]]}]
+tableNodes[9, at_List] := MapThread[projection, {tableConstantName /@ as[[at]], bs[[at]], tableTerms[cs[[at]]]}]
 
 tableTerms[positions_List] := Extract[levelTerms, Transpose[{levelOf[[positions]], indexOf[[positions]]}]]
 

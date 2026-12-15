@@ -52,6 +52,39 @@ VerificationTest[
     TestID -> "LeanToTypeTheory-gathers-repeated-levels-with-empty-lists-and-original-order"
 ]
 
+(* The nodes are in dependency order. A literal follows an application at a
+   greater depth, and the next depth contains all five compound node kinds. *)
+VerificationTest[
+    Block[{
+        Wolfram`LeanLink`Private`$kinds = <|"T" -> "axiom", "S" -> "inductive"|>, Wolfram`LeanLink`Private`$fieldSeed,
+        table, fields, seed, terms, x = LeanBVar[0], type = LeanConst["T", {}]
+    },
+        table = <|
+            "Names" -> {"x", "T", "S"}, "Naturals" -> {7}, "Strings" -> {}, "Levels" -> {}, "LevelLists" -> {{}},
+            "Depths" -> {0, 0, 1, 0, 1, 1, 1, 1, 2}, "Roots" -> {{2, 5}, {6, 7}, {8, 9}, {3, 0}},
+            "Nodes" -> {
+                {0, 0, 0, 0, 0}, {2, 2, 1, 0, 0}, {3, 2, 1, 0, 0}, {7, 1, 0, 0, 0},
+                {4, 1, 2, 1, 0}, {5, 1, 2, 1, 1}, {6, 1, 2, 4, 1}, {9, 3, 1, 1, 0}, {3, 3, 8, 0, 0}
+            }
+        |>;
+        fields = Wolfram`LeanLink`Private`tableFields[{"a", "b", "c", "d"}, table];
+        seed = Wolfram`LeanLink`Private`$fieldSeed;
+        terms = Wolfram`LeanLink`Private`leanCore /@ {
+            x, type, LeanLitNat[7], LeanApp[type, x], LeanLam["x", type, x, "default"], LeanForall["x", type, x, "implicit"],
+            LeanLet["x", type, LeanLitNat[7], x], LeanProj["S", 1, x], LeanApp[LeanApp[type, x], LeanProj["S", 1, x]]
+        };
+        {
+            seed["Terms"] === terms,
+            (Values /@ Values[fields]) === {terms[[{2, 5}]], terms[[{6, 7}]], terms[[{8, 9}]], {terms[[4]], None}},
+            seed["Starts"], seed["Roots"], seed["Codes"], Drop[seed["Parts"], 3]
+        }
+    ]
+    ,
+    {True, True, {0, 3, 8, 9}, {2, 4, 5, 6, 7, 8, 9}, {0, 0, 0, 4, 5, 6, 7, 9, 4}, {{2, 1, 0}, {2, 1, 0}, {2, 1, 0}, {2, 3, 1}, {1, 0, 0}, {4, 8, 0}}}
+    ,
+    TestID -> "LeanToTypeTheory-mixed-kinds-preserve-core-terms-seed-columns-and-root-order"
+]
+
 (* the shim walks the cone in Lean, in the order coneOrder gives, with the kinds, universe parameters and inductive types'
    information the bridge would otherwise read *)
 VerificationTest[
