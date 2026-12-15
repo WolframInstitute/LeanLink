@@ -19,6 +19,8 @@ $LeanNotation::usage = "$LeanNotation gives whether terms imported from Lean wit
 
 Begin["`Private`"];
 
+Options[TypeTheoryToLean] = {"ProofStyle" -> "Terms", "LeanEnvironment" -> None}
+
 $typeTheoryTranslationFile = FileNameJoin[{DirectoryName[$InputFileName], "TypeTheoryTranslation.wl"}]
 
 LeanToTypeTheory[arguments___] := withTypeTheoryBridge[LeanToTypeTheory[arguments]]

@@ -6,6 +6,19 @@
 
 $leanTacticName = RegularExpression["[A-Za-z_][A-Za-z0-9_']*(?:\\.[A-Za-z_][A-Za-z0-9_']*)*"]
 
+$tacticPreludeNames = <|HoldComplete["equalityCongruence"] -> "congrArg"|>
+
+(* A proof in a Lean-derived environment already uses the Lean spelling. Only
+   translate a missing name to the corresponding constant of the prelude. *)
+importTacticNames[environment_TypeTheoryEnvironment] := Block[{prelude = TypeTheoryEnvironment["Prelude"], names},
+    names = Cases[Normal[Join[$preludeLeanNames, $tacticPreludeNames]], (HoldComplete[name_String] -> lean_String) :> (lean -> name)];
+    Association @ Select[names, Function[rule, ! KeyExistsQ[environment, First[rule]] && KeyExistsQ[environment, Last[rule]] && environment[Last[rule]] === prelude[Last[rule]]]]
+]
+
+localTacticNames[TypeTheoryProof[data_Association]] := If[data["Goals"] === {}, {}, Cases[Values[data["Metavariables"][First[data["Goals"]]]["Context"]], entry_Association :> entry["Name"]] /. HoldComplete[name_String] :> name]
+
+$tacticNames = <||>
+
 (* A deliberately small term grammar: identifiers, natural literals and
    parenthesized applications. Lean text is never evaluated as WL code. *)
 leanTacticTerm[source_String] := Block[{tokens, $tacticTokenPosition = 1, term},
@@ -39,7 +52,7 @@ readLeanTacticAtom[tokens_List] := Block[{token, term},
     token = tokens[[$tacticTokenPosition++]];
     Which[
         StringMatchQ[token, $leanTacticName],
-            token
+            Lookup[$tacticNames, token, token]
         ,
         StringMatchQ[token, DigitCharacter..],
             FromDigits[token]
@@ -97,20 +110,76 @@ LeanTacticsToTypeTheory[File[path_String], {first_Integer, last_Integer}, proof_
     LeanTacticsToTypeTheory[Take[lines, {first, last}], proof]
 ]
 
-LeanTacticsToTypeTheory[steps : {___String}, proof_TypeTheoryProof] := Block[{lines, tactics, state = proof, verdict},
-    lines = DeleteCases[StringTrim /@ steps, ""];
-    If[First[lines, None] === "by", lines = Rest[lines]];
-    tactics = translateLeanTactic /@ lines;
-    verdict = FirstPosition[tactics, $Failed, None, {1}, Heads -> False];
-    If[verdict =!= None, Return[Failure["UnsupportedLeanTactic", <|"Step" -> First[verdict], "Source" -> Extract[lines, verdict]|>], Block]];
-    Do[
-        state = tactics[[i]][state];
-        If[! MatchQ[state, _TypeTheoryProof], Return[Failure["LeanTacticReplay", <|"Step" -> i, "Source" -> lines[[i]], "Cause" -> state|>], Block]]
-        ,
-        {i, Length[tactics]}
-    ];
-    If[state["Goals"] === {}, tactics, Failure["LeanTacticIncomplete", <|"Goals" -> state["Goals"]|>]]
+unsupportedLeanTactic[i_, line_] := Throw[Failure["UnsupportedLeanTactic", <|"Step" -> i, "Source" -> line|>], $bridgeTag]
+
+replayLeanStep[state_, tactic_, i_, line_] := Block[{next},
+    If[tactic === $Failed, unsupportedLeanTactic[i, line]];
+    next = tactic[state];
+    If[! MatchQ[next, TypeTheoryProof[_Association]], Throw[Failure["LeanTacticReplay", <|"Step" -> i, "Source" -> line, "Cause" -> next|>], $bridgeTag]];
+    next
 ]
+
+(* The cases must agree with the goals opened by induction. Keep the actual
+   successor goal ID so that a tactic for zero cannot consume its sibling. *)
+natInductionGoalsQ[data_Association] := MemberQ[
+    {{HoldComplete["zero"], HoldComplete["successor"]}, {HoldComplete["Nat.zero"], HoldComplete["Nat.succ"]}},
+    Function[id, data["Metavariables"][id]["Case"]] /@ data["Goals"]
+]
+
+readNatCase[line_String, marker_String, label_String, i_] := Block[{arrow, header, names},
+    arrow = StringPosition[line, "=>"];
+    If[Length[arrow] =!= 1, unsupportedLeanTactic[i, line]];
+    header = StringSplit[StringTake[line, arrow[[1, 1]] - 1]];
+    If[Take[header, UpTo[2]] =!= {marker, label}, unsupportedLeanTactic[i, line]];
+    names = Drop[header, 2];
+    If[Length[names] =!= If[label === "zero", 0, 2] || ! DuplicateFreeQ[names] || ! AllTrue[names, StringMatchQ[#, $leanTacticName]&], unsupportedLeanTactic[i, line]];
+    {names, StringTrim[StringDrop[line, arrow[[1, 2]]]]}
+]
+
+LeanTacticsToTypeTheory[steps : {___String}, proof_TypeTheoryProof] := catchBridgeFailure @
+    Block[{lines, line, words, tactic, tactics = {}, state = proof, aliases = importTacticNames[proof["Environment"]], marker = None, pending = {}, successor = None, data, binders},
+        lines = DeleteCases[StringTrim /@ steps, ""];
+        If[lines =!= {} && StringMatchQ[First[lines], "by" ~~ Whitespace ~~ __], lines[[1]] = StringTrim[StringDrop[First[lines], 2]]];
+        If[First[lines, None] === "by", lines = Rest[lines]];
+        Do[
+            line = lines[[i]];
+            data = tacticProofData[state];
+            If[ pending =!= {} && (First[pending] === "zero" || First[data["Goals"], None] === successor),
+                {binders, line} = readNatCase[line, marker, First[pending], i];
+                pending = Rest[pending];
+                If[ binders =!= {},
+                    tactic = TypeTheoryTactic @@ Prepend[binders, "Introduce"];
+                    state = replayLeanStep[state, tactic, i, lines[[i]]];
+                    AppendTo[tactics, tactic]
+                ];
+                If[line === "", Continue[]]
+            ];
+            words = StringSplit[line];
+            If[ First[words] === "induction",
+                If[ marker =!= None || Length[data["Goals"]] =!= 1 || ! MatchQ[words, {"induction", _String} | {"induction", _String, "with"}] || ! StringMatchQ[words[[2]], $leanTacticName],
+                    unsupportedLeanTactic[i, lines[[i]]]
+                ];
+                marker = If[Length[words] === 3, "|", "case"];
+                tactic = With[{name = words[[2]]},
+                    TypeTheoryTactic["Induction", name]
+                ];
+                state = replayLeanStep[state, tactic, i, lines[[i]]];
+                data = tacticProofData[state];
+                If[! natInductionGoalsQ[data], unsupportedLeanTactic[i, lines[[i]]]];
+                pending = {"zero", "succ"};
+                successor = Last[data["Goals"]]
+                ,
+                tactic = Block[{$tacticNames = KeyDrop[aliases, localTacticNames[state]]},
+                    translateLeanTactic[line]
+                ];
+                state = replayLeanStep[state, tactic, i, lines[[i]]]
+            ];
+            AppendTo[tactics, tactic]
+            ,
+            {i, Length[lines]}
+        ];
+        If[pending === {} && state["Goals"] === {}, tactics, Failure["LeanTacticIncomplete", <|"Goals" -> state["Goals"], "Cases" -> pending|>]]
+    ]
 
 (* Only the outer assignment of a theorem establishes an authored by proof. *)
 authoredByBody[source_String] := Block[{depth = 0, comment = 0, quote = None, theorem = False, token, body},
@@ -185,6 +254,15 @@ tacticArguments[arguments_HoldComplete] := List @@ Map[HoldComplete, arguments]
 
 tacticProofData[TypeTheoryProof[data_Association]] := data
 
+(* Asking for tactics on a target never quietly prints its proof term. Auxiliary
+   declarations can still be emitted as terms when they have no script. *)
+requireTacticProof[key_HoldComplete, needed_List] := If[ ! MemberQ[needed, key] || ! MatchQ[
+    $declarationIndex[key],
+    TypeTheoryTheorem[_, _, _, options___] /; recordedLeanTactics[HoldComplete[options]] =!= {}
+],
+    bridgeFailure["MissingRecordedTactics", "The requested declaration `1` has no recorded proof to export as tactics.", {HoldForm @@ key}]
+]
+
 replayExportTactic[state_, tactic_] := With[{next = tactic[state]},
     If[! MatchQ[next, TypeTheoryProof[_Association]], bridgeFailure["TacticExportReplay", "The recorded tactic `1` did not replay in TypeTheory.", {tactic}]];
     next
@@ -248,10 +326,9 @@ inductionTarget[_, _Association] := bridgeFailure["UnsupportedTypeTheoryTactic",
 
 (* TypeTheory leaves the predecessor and induction hypothesis as goal binders.
    Lean introduces them when entering the successor case. *)
-renderNatInduction[tactics_List, states_List, scope_Association] := Block[{target = inductionTarget[First[tactics], scope], caseState = tacticProofData[states[[2]]], goals, cases, successor, zeroLines, stepLines, binders, successorTactics},
+renderNatInduction[tactics_List, states_List, scope_Association] := Block[{target = inductionTarget[First[tactics], scope], caseState = tacticProofData[states[[2]]], goals, successor, zeroLines, stepLines, binders, successorTactics},
     goals = caseState["Goals"];
-    cases = Function[id, caseState["Metavariables"][id]["Case"]] /@ goals;
-    If[ Length[tacticProofData[First[states]]["Goals"]] =!= 1 || ! MatchQ[cases, {_HoldComplete, _HoldComplete}] || (leanName /@ cases) =!= {"Nat.zero", "Nat.succ"},
+    If[ Length[tacticProofData[First[states]]["Goals"]] =!= 1 || ! natInductionGoalsQ[caseState],
         bridgeFailure["UnsupportedTypeTheoryTactic", "Lean tactic export supports one induction on Nat with no other open goals.", {}]
     ];
     successor = FirstPosition[Function[state, First[tacticProofData[state]["Goals"], None]] /@ states, Last[goals], None];
@@ -301,16 +378,24 @@ renderLeanTactics[HoldComplete[statement_], tactics_List] := Block[{initial, sta
     StringRiffle[lines, "\n"]
 ]
 
-verifyTacticExport[source_String, environment_, theorems_List] := Block[{checked},
+verifyTacticExport[source_String, environment_, theorems_List] := Block[{checked, term, modules = <||>, module},
     checked = If[environment === None, LeanImportString[source], LeanImportString[environment, source]];
     If[! MatchQ[checked, _LeanEnvironment], bridgeFailure["LeanTacticExportCheck", "Lean did not accept the generated source.", {}]];
     WithCleanup[
         Scan[
             Function[key,
                 With[{name = leanName[key]},
-                    If[checked[name]["Kind"] =!= "theorem", bridgeFailure["LeanTacticExportCheck", "The generated module does not contain theorem `1`.", {name}]];
-                    With[{axioms = checked[name]["Axioms"]},
+                    term = checked[name];
+                    If[term["Kind"] =!= "theorem", bridgeFailure["LeanTacticExportCheck", "The generated module does not contain theorem `1`.", {name}]];
+                    With[{axioms = term["Axioms"]},
                         If[! MatchQ[axioms, {___String}] || MemberQ[axioms, "sorryAx"], bridgeFailure["LeanTacticExportCheck", "Could not verify an admission-free Lean proof of `1`.", {name}]]
+                    ];
+                    (* KernelCheck replays the whole declaring module. Several
+                       requested theorems in that module share a single replay. *)
+                    module = term["Module"];
+                    If[ ! KeyExistsQ[modules, module],
+                        If[! MatchQ[term["KernelCheck"], Success["KernelChecked", _]], bridgeFailure["LeanTacticExportCheck", "Lean's kernel did not accept the module containing `1`.", {name}]];
+                        AssociateTo[modules, module -> True]
                     ]
                 ]
             ]

@@ -665,4 +665,163 @@ If[ MemberQ[First /@ Options[TypeTheoryTheorem], "Tactics"],
     ]
 ]
 
+(* The Basic Examples proof opens two goals. The successor names are case
+   binders in Lean, and an Introduce after the base proof in TypeTheory. *)
+$zeroLeftGoal = TypeTheoryProof[ForAll[{Typed[n, NonNegativeIntegers]}, 0 + n == n], $prelude]
+
+$zeroLeftSteps = {
+    TypeTheoryTactic["Introduce", "n"],
+    TypeTheoryTactic["Induction", "n"],
+    TypeTheoryTactic["Reflexivity"],
+    TypeTheoryTactic["Introduce", "k", "ih"],
+    TypeTheoryTactic["Exact", "equalityCongruence"["successor", "ih"]]
+}
+
+If[ MemberQ[First /@ Options[TypeTheoryTheorem], "Tactics"],
+    VerificationTest[
+        Block[{source, lean, term, steps, replayed, fresh},
+            source = TypeTheoryToLean[$proved, ZeroLeftIdentity, "ProofStyle" -> "Tactics"];
+            If[! StringQ[source], Return[source, Block]];
+            lean = LeanImportString[source];
+            WithCleanup[
+                term = lean["TypeTheory.ZeroLeftIdentity"];
+                steps = LeanTacticsToTypeTheory[term, $zeroLeftGoal];
+                If[FailureQ[steps], Return[steps, Block]];
+                replayed = Fold[Function[{state, step}, step[state]], $zeroLeftGoal, steps];
+                fresh = TypeTheoryEnvironment[$prelude, {TypeTheoryTheorem[ZeroLeftIdentity, replayed]}];
+                {
+                    StringCount[source, "theorem "] === 1 && StringFreeQ[source, "@Nat.rec" | "sorry" | "TypeTheory.equalityCongruence"],
+                    StringContainsQ[source, " := by\n  intro n\n  induction n\n  case zero =>\n    rfl\n  case succ k ih =>\n    exact (congrArg Nat.succ ih)"],
+                    term["Kind"],
+                    term["Axioms"],
+                    First[term["KernelCheck"]],
+                    steps === $zeroLeftSteps,
+                    ! KeyExistsQ[$prelude, ZeroLeftIdentity] && replayed["Goals"] === {} && fresh[ZeroLeftIdentity]["Tactics"] === steps,
+                    MatchQ[TypeTheoryCheck[TypeTheoryTerm[ZeroLeftIdentity[7], fresh], TypeTheoryTerm[0 + 7 == 7]], _Success],
+                    StringContainsQ[TypeTheoryToLean[$proved, ZeroLeftIdentity], "@Nat.rec"]
+                }
+                ,
+                LeanFreeEnvironment[lean]
+            ]
+        ]
+        ,
+        {True, True, "theorem", {}, "KernelChecked", True, True, True, True}
+        ,
+        TestID -> "ZeroLeftIdentity-round-trips-through-checked-Lean-cases-without-importing-a-proof-term"
+    ]
+]
+
+VerificationTest[
+    LeanTacticsToTypeTheory["by\n  intro n\n  induction n with\n  | zero => rfl\n  | succ k ih => exact congrArg Nat.succ ih", $zeroLeftGoal],
+    $zeroLeftSteps,
+    TestID -> "Lean-induction-with-branches-replays-in-the-prelude"
+]
+
+VerificationTest[
+    AllTrue[
+        {
+            "case succ k ih => rfl\ncase zero => exact congrArg Nat.succ ih",
+            "case zero => rfl\nexact congrArg Nat.succ ih",
+            "case zero => rfl\ncase succ k => exact congrArg Nat.succ k",
+            "case zero => rfl\ncase succ k k => exact congrArg Nat.succ k",
+            "case zero => rfl\ncase succ k ih =>",
+            "case zero => rfl\ncase succ k ih => exact congrArg Nat.succ ih\ncase zero => rfl",
+            "case zero => rfl\ncase succ k ih => induction k"
+        }
+        ,
+        Function[cases, FailureQ[LeanTacticsToTypeTheory["intro n\ninduction n\n" <> cases, $zeroLeftGoal]]]
+    ]
+    ,
+    True
+    ,
+    TestID -> "Lean-induction-rejects-missing-misordered-and-unsupported-branches"
+]
+
+VerificationTest[
+    LeanTacticsToTypeTheory["intro p congrArg\nexact congrArg", TypeTheoryProof[ForAll[{Typed[p, TypeUniverse[0]]}, Implies[p, p]], $prelude]],
+    {TypeTheoryTactic["Introduce", "p", "congrArg"], TypeTheoryTactic["Exact", "congrArg"]},
+    TestID -> "Local-tactic-names-shadow-Lean-prelude-spellings"
+]
+
+VerificationTest[
+    With[{env = TypeTheoryEnvironment[$prelude, {TypeTheoryTheorem[OnlyTerm, 1 == 1, "equalityReflexivity"[1]]}]},
+        {First[TypeTheoryToLean[env, OnlyTerm, "ProofStyle" -> "Tactics"]], StringQ[TypeTheoryToLean[env, OnlyTerm]], First[TypeTheoryToLean[env, MissingTheorem, "ProofStyle" -> "Tactics"]]}
+    ]
+    ,
+    {"MissingRecordedTactics", True, "UnknownConstant"}
+    ,
+    TestID -> "Tactic-export-needs-an-actual-recorded-proof"
+]
+
+If[ MemberQ[First /@ Options[TypeTheoryTheorem], "Tactics"],
+    VerificationTest[
+        With[{env = TypeTheoryEnvironment[$prelude, {TypeTheoryTheorem[UnsupportedProof, 1 == 1, "equalityReflexivity"[1], "Tactics" -> {TypeTheoryTactic["Ring"]}]}]},
+            First[TypeTheoryToLean[env, UnsupportedProof, "ProofStyle" -> "Tactics"]]
+        ]
+        ,
+        "UnsupportedTypeTheoryTactic"
+        ,
+        TestID -> "Tactic-export-rejects-unsupported-records-even-when-the-term-proves-the-goal"
+    ]
+]
+
+If[ MemberQ[First /@ Options[TypeTheoryTheorem], "Tactics"],
+    VerificationTest[
+        Block[{goal, steps, result, renamed},
+            goal = TypeTheoryProof[ForAll[{Typed[p, TypeUniverse[0]]}, Implies[p, p]], $prelude];
+            steps = LeanTacticsToTypeTheory["by intro p h\nassumption", goal];
+            result = Fold[Function[{state, step}, step[state]], goal, steps];
+            renamed = TypeTheoryEnvironment[$prelude, {TypeTheoryTheorem["namedIdentity", result]}];
+            With[{text = TypeTheoryToLean[renamed, "namedIdentity", "ProofStyle" -> "Tactics"]},
+                StringQ[text] && StringContainsQ[text, "theorem TypeTheory.namedIdentity "] && StringContainsQ[text, " := by\n  intro p h\n  assumption"]
+            ]
+        ]
+        ,
+        True
+        ,
+        TestID -> "String-named-recorded-theorems-are-exported-as-local-Lean-proofs"
+    ]
+]
+
+If[ MemberQ[First /@ Options[TypeTheoryTheorem], "Tactics"],
+    VerificationTest[
+        Block[{file = FileNameJoin[{$TemporaryDirectory, CreateUUID[] <> ".tte"}], restored},
+            WithCleanup[
+                restored = Import[Export[file, $proved], "TTE"];
+                {
+                    restored[ZeroLeftIdentity]["Tactics"] === $proof["Tactics"],
+                    StringContainsQ[TypeTheoryToLean[restored, ZeroLeftIdentity, "ProofStyle" -> "Tactics"], "case succ k ih =>"]
+                }
+                ,
+                If[FileExistsQ[file], DeleteFile[file]]
+            ]
+        ]
+        ,
+        {True, True}
+        ,
+        TestID -> "Recorded-induction-exports-from-a-full-TypeTheory-archive"
+    ]
+]
+
+(* An exact step can close a goal by citing an earlier admitted theorem.
+   Compiling the generated module alone would accept that dependency. *)
+If[ MemberQ[First /@ Options[TypeTheoryTheorem], "Tactics"],
+    VerificationTest[
+        Block[{lean = LeanImportString["theorem admitted : True := by sorry"], imported, proof, env},
+            WithCleanup[
+                imported = LeanToTypeTheory[lean, "admitted"];
+                proof = TypeTheoryProof["True", imported, {TypeTheoryTactic["Exact", "admitted"]}];
+                env = TypeTheoryEnvironment[imported, {TypeTheoryTheorem[HasAdmission, proof]}];
+                {proof["Goals"], First[TypeTheoryToLean[env, HasAdmission, "ProofStyle" -> "Tactics", "LeanEnvironment" -> lean]]}
+                ,
+                LeanFreeEnvironment[lean]
+            ]
+        ]
+        ,
+        {{}, "LeanTacticExportCheck"}
+        ,
+        TestID -> "Tactic-export-rejects-a-transitive-dependency-on-sorryAx"
+    ]
+]
+
 EndTestSection[]

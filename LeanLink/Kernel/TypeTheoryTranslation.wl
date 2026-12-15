@@ -1413,8 +1413,6 @@ $leanKeywords = {
     "this"
 }
 
-Options[TypeTheoryToLean] = {"ProofStyle" -> "Terms", "LeanEnvironment" -> None}
-
 TypeTheoryToLean[environment_TypeTheoryEnvironment, name : Except[_List], opts : OptionsPattern[]] := TypeTheoryToLean[environment, {name}, opts]
 
 TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPattern[]] := catchBridgeFailure @ Block[{
@@ -1427,12 +1425,21 @@ TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPa
     $blockOwners,
     $leanClasses,
     $exportProofStyle = OptionValue["ProofStyle"],
+    $preludeLeanNames = $preludeLeanNames,
     leanEnvironment = OptionValue["LeanEnvironment"],
     needed,
     source
 },
     If[! MemberQ[{"Terms", "Tactics"}, $exportProofStyle], bridgeFailure["InvalidProofStyle", "Use \"Terms\" or \"Tactics\" for \"ProofStyle\", not `1`.", {$exportProofStyle}]];
     If[! MatchQ[leanEnvironment, None | _LeanEnvironment], bridgeFailure["InvalidLeanEnvironment", "Give a LeanEnvironment or None for \"LeanEnvironment\".", {}]];
+    (* In a tactic proof Lean infers the implicit arguments of congrArg. Keep the
+       explicit proof and its own argument order in the term exporter. *)
+    If[ $exportProofStyle === "Tactics",
+        AssociateTo[$preludeLeanNames, $tacticPreludeNames];
+        (* A user theorem named by a string can look like an imported Lean
+           constant. An attached script identifies a local proof to emit. *)
+        Scan[Function[name, AssociateTo[$typeTheoryLibraryNames, name -> True]], Cases[declarations, TypeTheoryTheorem[name_String, _, _, ___, "Tactics" -> {__TypeTheoryTactic}, ___] :> name]]
+    ];
     checkLeanRules[environment];
     If[FailureQ[declarations], Throw[declarations, $bridgeTag]];
     $declarationIndex = Association[Function[declaration, declarationKey[declaration] -> declaration] /@ declarations];
@@ -1441,6 +1448,7 @@ TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPa
     $leanClasses = classKeys[declarations];
     Scan[Function[name, If[! KeyExistsQ[environment, name], bridgeFailure["UnknownConstant", "`1` is not declared in the environment.", {name}]]], names];
     needed = exportOrder[Function[name, ownerKey[HoldComplete[name]]] /@ names];
+    If[$exportProofStyle === "Tactics", Scan[Function[name, requireTacticProof[HoldComplete[name], needed]], names]];
     (* a prelude constant is written as Lean's only if it is the prelude's own *)
     Scan[
         Function[key, If[environment @@ key =!= prelude @@ key, bridgeFailure["PreludeChanged", "`1` is not the prelude's, so it cannot be written as Lean's.", {HoldForm @@ key}]]]
