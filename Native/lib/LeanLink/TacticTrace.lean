@@ -1,5 +1,6 @@
 import Lean
 import LeanLink.WXF
+import LeanLink.TacticProof
 
 open Lean Elab
 
@@ -336,10 +337,40 @@ private def failOnErrors (messages : MessageLog) : IO Unit := do
     let errors ← (messages.toList.filter (·.severity == .error)).mapM fun message => do return ← message.toString
     throw (IO.userError ("\n".intercalate errors))
 
+private def proofEvidence (event : TacticProof.Event) : IO Json := do
+  if !isSimplification event.info.stx.getKind then return .null
+  return (← resolvedTerms event.ctx event.info none none).simplification
+
+/-- Lean's language frontend resets its diagnostic tasks before each command.
+    In a streaming elaborator the previous tasks have already been consumed.
+    Carrying them forward makes the next command's linters recursively collect
+    all earlier diagnostics again, even for an unrelated declaration.
+
+    Check parser messages before elabCommandTopLevel resets them, and read
+    the asynchronous diagnostics before dropping their tasks. -/
+private def traceCommand (input : Parser.InputContext) (front : Frontend.State) :
+    IO (Syntax × Frontend.State) := do
+  let state := front.commandState
+  let scope := state.scopes.head!
+  let context : Parser.ParserModuleContext := {
+    env := state.env, options := scope.opts, currNamespace := scope.currNamespace, openDecls := scope.openDecls }
+  let (cmd, parserState, messages) := Parser.parseCommand input context front.parserState {}
+  failOnErrors messages
+  let commandState := { state with
+    messages := {}, infoState := { enabled := true }, traceState := {}
+    snapshotTasks := #[], codeQualityEntryTasks := #[] }
+  let current : Frontend.State := { commandState, parserState, cmdPos := front.parserState.pos }
+  let (_, next) ← ((Frontend.elabCommandAtFrontend cmd).run { inputCtx := input }).run current
+  failOnErrors next.commandState.messages
+  for task in next.commandState.snapshotTasks do
+    for snap in task.get.getAll do
+      failOnErrors snap.diagnostics.msgLog
+  return (cmd, next)
+
 /-- Elaborate the module's source with the same import header and optional Lake setup as Lean.
     Write the info from one command at a time, so completed trees do not accumulate. -/
 def run (sourceFile : System.FilePath) (moduleName : Name) (out : IO.FS.Handle)
-    (setup : Option ModuleSetup := none) : IO Nat := do
+    (setup : Option ModuleSetup := none) (theorems : Option (Array String) := none) : IO Nat := do
   let source ← IO.FS.readFile sourceFile
   let input := Parser.mkInputContext source sourceFile.toString
   let (headerStx, parserState, messages) ← Parser.parseHeader input
@@ -349,7 +380,10 @@ def run (sourceFile : System.FilePath) (moduleName : Name) (out : IO.FS.Handle)
     if cfg.name != moduleName then
       throw (IO.userError s!"setup is for {cfg.name}, expected {moduleName}")
     cfg.dynlibs.forM Lean.loadDynlib
-  let options := Elab.async.set (setup.map (·.options.toOptions) |>.getD {}) false
+  -- The compiler's async setting determines auxiliary theorem names (e.g. omega's).
+  -- Keep the original synchronous event order for the version-one trace.
+  let options := setup.map (·.options.toOptions) |>.getD {}
+  let options := if theorems.isSome then Elab.async.setIfNotSet options true else Elab.async.set options false
   unsafe Lean.enableInitializersExecution
   let (env, messages) ← processHeaderCore header.startPos
     ((setup.bind (·.imports?)).getD header.imports)
@@ -360,7 +394,7 @@ def run (sourceFile : System.FilePath) (moduleName : Name) (out : IO.FS.Handle)
   failOnErrors messages
   out.putStrLn (Json.mkObj [
     ("record", toJson "header"), ("schema", toJson "leanlink-tactic-trace"),
-    ("version", toJson (1 : Nat)), ("leanVersion", toJson Lean.versionString),
+    ("version", toJson (if theorems.isSome then 2 else 1 : Nat)), ("leanVersion", toJson Lean.versionString),
     ("module", toJson moduleName.toString)
   ]).compress
   let nextId ← IO.mkRef 0
@@ -369,20 +403,22 @@ def run (sourceFile : System.FilePath) (moduleName : Name) (out : IO.FS.Handle)
     parserState, cmdPos := parserState.pos
   }
   repeat
-    let (done, next) ← (Frontend.processCommand.run { inputCtx := input }).run frontend
-    failOnErrors next.commandState.messages
+    let (cmd, next) ← traceCommand input frontend
     let trace := next.commandState.infoState.substituteLazy.get
-    let commandSpan := (next.commands.back?).map spanRecord |>.getD .null
-    for tree in trace.trees do
-      writeTree out next.commandState.env nextId commandSpan none none (tree.substitute trace.assignment)
-    frontend := {
-      next with
-      commandState := { next.commandState with infoState := { enabled := true } }
-      commands := #[]
-    }
-    if done then break
+    let commandSpan := spanRecord cmd
+    if let some names := theorems then
+      let entries := trace.trees.foldl (fun acc t =>
+        TacticProof.events acc none none (t.substitute trace.assignment)) #[]
+      let n ← TacticProof.write out next.commandState.env entries cmd names proofEvidence
+      nextId.modify (· + n)
+    else
+      for tree in trace.trees do
+        writeTree out next.commandState.env nextId commandSpan none none (tree.substitute trace.assignment)
+    frontend := next
+    if Parser.isTerminalCommand cmd then break
   let count ← nextId.get
-  out.putStrLn (Json.mkObj [("record", toJson "end"), ("tactics", toJson count)]).compress
+  out.putStrLn (Json.mkObj [("record", toJson "end"),
+    (if theorems.isSome then "proofs" else "tactics", toJson count)]).compress
   return count
 
 end LeanLink.TacticTrace

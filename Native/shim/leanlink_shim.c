@@ -141,6 +141,7 @@ extern lean_object* leanlink_evaluate_cancel(uint64_t job);
 extern lean_object* leanlink_evaluate_result(uint64_t job);
 extern lean_object* leanlink_evaluate_release(uint64_t handle);
 extern lean_object* leanlink_trace_module(lean_object* source, lean_object* module, lean_object* searchPath, lean_object* output, lean_object* setup);
+extern lean_object* leanlink_proof_trace(lean_object* source, lean_object* module, lean_object* searchPath, lean_object* output, lean_object* setup, lean_object* names);
 
 static int g_initialized = 0;
 static WolframLibraryData g_libData = NULL;
@@ -740,21 +741,35 @@ DLLEXPORT int leanlink_wl_constant_module(
     return io_bytearray_to_mtensor(libData, io_res, &Res);
 }
 
-DLLEXPORT int leanlink_wl_trace_module(
-    WolframLibraryData libData, mint Argc, MArgument* Args, MArgument Res)
+static int write_module_trace(
+    WolframLibraryData libData, mint Argc, MArgument* Args, MArgument Res, int proofs)
 {
     ensure_thread();
     int ierr = lazy_lean_init(); if (ierr) return ierr;
-    if (Argc != 5 || libData->AbortQ()) return LIBRARY_FUNCTION_ERROR;
+    if (Argc != (proofs ? 6 : 5) || libData->AbortQ()) return LIBRARY_FUNCTION_ERROR;
 
-    lean_object* strings[5];
+    lean_object* strings[6];
     for (mint i = 0; i < Argc; ++i) {
         char* argument = MArgument_getUTF8String(Args[i]);
         strings[i] = lean_mk_string(argument);
         libData->UTF8String_disown(argument);
     }
-    lean_object* result = leanlink_trace_module(strings[0], strings[1], strings[2], strings[3], strings[4]);
+    lean_object* result = proofs
+        ? leanlink_proof_trace(strings[0], strings[1], strings[2], strings[3], strings[4], strings[5])
+        : leanlink_trace_module(strings[0], strings[1], strings[2], strings[3], strings[4]);
     return io_bytearray_to_mtensor(libData, result, &Res);
+}
+
+DLLEXPORT int leanlink_wl_trace_module(
+    WolframLibraryData libData, mint Argc, MArgument* Args, MArgument Res)
+{
+    return write_module_trace(libData, Argc, Args, Res, 0);
+}
+
+DLLEXPORT int leanlink_wl_proof_trace(
+    WolframLibraryData libData, mint Argc, MArgument* Args, MArgument Res)
+{
+    return write_module_trace(libData, Argc, Args, Res, 1);
 }
 
 DLLEXPORT int leanlink_wl_decl_range(

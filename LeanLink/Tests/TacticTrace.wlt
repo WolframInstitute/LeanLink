@@ -189,4 +189,48 @@ VerificationTest[
     TestID -> "LeanTacticTrace-elimination-branches-and-delayed-goal-links"
 ]
 
+(* The native frontend must finish each command's asynchronous diagnostics
+   and then release them. A warning followed by many small commands used to
+   make the linter revisit the same messages exponentially many times. *)
+VerificationTest[
+    Block[{directory = CreateDirectory[], file, output, text, trace, rows},
+        WithCleanup[
+            file = FileNameJoin[{directory, "Many.lean"}];
+            output = FileNameJoin[{directory, "many.ndjson"}];
+            text = StringRiffle[Prepend[Table["theorem example" <> ToString[i] <> " : True := by trivial", {i, 80}], "theorem before (unused : Nat) : True := by trivial"], "\n"];
+            Export[file, text, "Text", CharacterEncoding -> "UTF-8"];
+            trace = LeanTacticTrace[File[file], "Many", File[output], "Theorems" -> {"before", "example80"}];
+            rows = ImportByteArray[ByteArray[ToCharacterCode[#, "UTF-8"]], "RawJSON"]& /@ Import[output, "Lines", CharacterEncoding -> "UTF-8"];
+            {trace === File[output], First[rows]["version"], Last[rows]["proofs"], Lookup[rows[[2 ;; -2]], "name"], AllTrue[rows[[2 ;; -2]], MatchQ[#["steps"], {__Association}]&]}
+            ,
+            DeleteDirectory[directory, DeleteContents -> True]
+        ]
+    ]
+    ,
+    {True, 2, 2, {"before", "example80"}, True}
+    ,
+    TestID -> "LeanTacticTrace-streams-long-files-with-per-command-diagnostics"
+]
+
+VerificationTest[
+    Block[{directory = CreateDirectory[], file, output},
+        WithCleanup[
+            file = FileNameJoin[{directory, "Later.lean"}];
+            output = FileNameJoin[{directory, "later.ndjson"}];
+            Table[
+                Export[file, "theorem ok : True := by trivial\n" <> invalid, "Text", CharacterEncoding -> "UTF-8"];
+                {MatchQ[LeanTacticTrace[File[file], "Later", File[output], "Theorems" -> "ok"], Failure["LeanTacticTraceFailed", _]], ! FileExistsQ[output]}
+                ,
+                {invalid, {"theorem := by trivial", "theorem bad : False := by exact True.intro"}}
+            ]
+            ,
+            DeleteDirectory[directory, DeleteContents -> True]
+        ]
+    ]
+    ,
+    {{True, True}, {True, True}}
+    ,
+    TestID -> "LeanTacticTrace-rejects-later-parse-and-async-proof-errors-with-no-partial-file"
+]
+
 EndTestSection[]

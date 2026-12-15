@@ -51,6 +51,7 @@ add_library(LeanLinkShim SHARED
     ${IR_DIR}/LeanLink/EnvStore.c
     ${IR_DIR}/LeanLink/Examples.c
     ${IR_DIR}/LeanLink/Evaluate.c
+    ${IR_DIR}/LeanLink/TacticProof.c
     ${IR_DIR}/LeanLink/TacticTrace.c
 )
 
@@ -114,6 +115,7 @@ add_executable(test_lean_proper test_lean_proper.c
     ${IR_DIR}/LeanLink/EnvStore.c
     ${IR_DIR}/LeanLink/Examples.c
     ${IR_DIR}/LeanLink/Evaluate.c
+    ${IR_DIR}/LeanLink/TacticProof.c
     ${IR_DIR}/LeanLink/TacticTrace.c
 )
 target_include_directories(test_lean_proper PRIVATE ${LEAN_HOME}/include)
@@ -127,6 +129,7 @@ add_executable(test_full_tactic test_full_tactic.c
     ${IR_DIR}/LeanLink/EnvStore.c
     ${IR_DIR}/LeanLink/Examples.c
     ${IR_DIR}/LeanLink/Evaluate.c
+    ${IR_DIR}/LeanLink/TacticProof.c
     ${IR_DIR}/LeanLink/TacticTrace.c
 )
 target_include_directories(test_full_tactic PRIVATE ${LEAN_HOME}/include)
