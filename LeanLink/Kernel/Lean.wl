@@ -2590,19 +2590,23 @@ levelAtomSource[level_] := With[{source = levelSource[level]},
 
 LeanImportString[src_String, opts : OptionsPattern[LeanImport]] /; StringContainsQ[src, "\r"] := LeanImportString[StringReplace[src, {"\r\n" -> "\n", "\r" -> "\n"}], opts]
 
-LeanImportString[src_String, opts : OptionsPattern[LeanImport]] :=(* Hygiene scopes, private declarations and macro elaborator names
-include the module name. Give identical source a stable module
-identity, while keeping each compilation in its own directory. *)importLeanText[src, {"LeanLinkTmp" <> Hash[src, "SHA256", "HexString"]}, opts]
+(* Hygiene scopes, private declarations and macro elaborator names
+   include the module name. Keep the module identity stable across runs. *)
+LeanImportString[src_String, opts : OptionsPattern[LeanImport]] := importLeanText[src, {"LeanLinkTmp" <> Hash[src, "SHA256", "HexString"]}, opts]
 
 (* A proof exported from a module may mention private declarations or
    generated helpers scoped to that module. Recompile a fresh copy under
    the original module identity. Never reuse its already compiled olean. *)
-importLeanText[src_String, parts : {__String}, opts : OptionsPattern[LeanImport]] := Block[{directory = CreateDirectory[], tmpFile, modName = leanModuleName[parts], result},
+importLeanText[src_String, parts : {__String}, opts : OptionsPattern[LeanImport]] := Block[{directory = CreateDirectory[], tmpFile, modName, result},
+    (* The compiler infers the module from the source path under -R. Give
+       its private output a flat lookup name. Creating an empty Mathlib/
+       at the front of LEAN_PATH would hide the package's other modules. *)
+    modName = If[Length[parts] === 1, leanModuleName[parts], "LeanLinkRecheck" <> Hash[{parts, src}, "SHA256", "HexString"]];
     WithCleanup[
         tmpFile = FileNameJoin[Prepend[parts, directory]] <> ".lean";
         If[Length[parts] > 1, CreateDirectory[DirectoryName[tmpFile], CreateIntermediateDirectories -> True]];
         Export[tmpFile, src, "Text", CharacterEncoding -> "UTF-8"];
-        result = Block[{$leanImportRoot = directory, $leanTextModule = parts},
+        result = Block[{$leanImportRoot = directory, $leanTextModule = modName},
             LeanImport[tmpFile, opts]
         ]
         ,
@@ -3098,11 +3102,10 @@ LeanImport[file_String, opts : OptionsPattern[]] /; FileExistsQ[file] && StringE
         ]
     ];
     (* Standalone file: compile via lean CLI subprocess *)
-    modName = leanModuleName[Replace[$leanTextModule, None :> {FileBaseName[absFile]}]];
+    modName = Replace[$leanTextModule, None :> leanModuleName[{FileBaseName[absFile]}]];
     (* a folder of its own: an environment loaded earlier from the same file may still read its olean *)
     tmpDir = CreateDirectory[FileNameJoin[{$TemporaryDirectory, "leanlink_" <> FileBaseName[absFile] <> "_" <> ToString[$SessionID] <> "_" <> CreateUUID[]}]];
-    oleanFile = FileNameJoin[Prepend[Replace[$leanTextModule, None :> {FileBaseName[absFile]}], tmpDir]] <> ".olean";
-    If[! DirectoryQ[DirectoryName[oleanFile]], CreateDirectory[DirectoryName[oleanFile], CreateIntermediateDirectories -> True]];
+    oleanFile = FileNameJoin[{tmpDir, Replace[$leanTextModule, None :> FileBaseName[absFile]] <> ".olean"}];
     (* Module names are relative to the root: the Lake project around the file, the
        folder a URL import downloads into, or else the file's own folder. *)
     rootDir = If[StringQ[$leanImportRoot], $leanImportRoot, leanFileRoot[absFile]];
