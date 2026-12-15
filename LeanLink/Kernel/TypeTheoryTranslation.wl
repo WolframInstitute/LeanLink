@@ -894,8 +894,8 @@ tableFields[names_List, table_Association] := Block[
         let = coreHead["localDefinition"], projection = coreHead["projection"]
     },
     levels = tableLevels[table["Levels"], strings];
-    levelLists = Function[ids, levels[[ids]]] /@ table["LevelLists"];
-    coreLevelLists = Map[coreLevel, levelLists, {2}];
+    levelLists = table["LevelLists"];
+    coreLevelLists = tableCoreLevelLists[levels, levelLists];
     {kinds, as, bs, cs, ds} = Transpose[table["Nodes"]];
     (* the nodes by depth, where each depth starts among them, and each node's place among those of its depth *)
     order = Ordering[levelOf];
@@ -910,6 +910,14 @@ tableFields[names_List, table_Association] := Block[
     Do[AppendTo[levelTerms, tableLevelTerms[order[[starts[[level]] + 1 ;; starts[[level + 1]]]]]], {level, 2, Length[starts] - 1}];
     $fieldSeed = tableSeed[];
     AssociationThread[names, Function[root, <|"Type" -> tableRootTerm[First[root]], "Term" -> tableRootTerm[Last[root]]|>] /@ roots]
+]
+
+(* A universe level can occur in many different argument lists. Translate each referenced ID
+   once, then restore list boundaries, including empty lists, in the original order. *)
+tableCoreLevelLists[levels_List, lists_List] := Block[{indices = Flatten[lists], used, values = ConstantArray[None, Length[levels]]},
+    used = DeleteDuplicates[indices];
+    If[used =!= {}, values[[used]] = coreLevel /@ levels[[used]]];
+    TakeList[values[[indices]], Length /@ lists]
 ]
 
 (* the table as TypeTheory's compiled kernel takes it: the terms by depth, each node's row code there, 0 for a leaf, the

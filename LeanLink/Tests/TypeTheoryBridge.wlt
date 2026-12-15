@@ -32,6 +32,26 @@ VerificationTest[
 
 VerificationTest[Keys[LeanToTypeTheory[$lean, "Eq.symm"]], {"Eq", "Eq.refl", InductiveRecursor["Eq"], "rfl", "Eq.symm"}, TestID -> "LeanToTypeTheory-Eq-symm-cone"]
 
+(* The same universe can occur in many argument lists. Empty lists,
+   repetitions and the order of the arguments must all survive gathering. *)
+VerificationTest[
+    With[
+        {
+            levels = {LeanLevelZero[], LeanLevelSucc[LeanLevelZero[]], LeanLevelParam["u"], LeanLevelMax[LeanLevelParam["u"], LeanLevelSucc[LeanLevelZero[]]]},
+            ids = {{}, {3, 1, 3}, {4}, {}, {1, 4}, {3, 1, 3}, {}}
+        },
+        {
+            Wolfram`LeanLink`Private`tableCoreLevelLists[levels, ids] === Map[Wolfram`LeanLink`Private`coreLevel, Function[list, levels[[list]]] /@ ids, {2}],
+            Wolfram`LeanLink`Private`tableCoreLevelLists[{}, {{}, {}}],
+            Wolfram`LeanLink`Private`tableCoreLevelLists[{}, {}]
+        }
+    ]
+    ,
+    {True, {{}, {}}, {}}
+    ,
+    TestID -> "LeanToTypeTheory-gathers-repeated-levels-with-empty-lists-and-original-order"
+]
+
 (* the shim walks the cone in Lean, in the order coneOrder gives, with the kinds, universe parameters and inductive types'
    information the bridge would otherwise read *)
 VerificationTest[
