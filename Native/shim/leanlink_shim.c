@@ -140,6 +140,7 @@ extern lean_object* leanlink_evaluate_finished(uint64_t job);
 extern lean_object* leanlink_evaluate_cancel(uint64_t job);
 extern lean_object* leanlink_evaluate_result(uint64_t job);
 extern lean_object* leanlink_evaluate_release(uint64_t handle);
+extern lean_object* leanlink_trace_module(lean_object* source, lean_object* module, lean_object* searchPath, lean_object* output, lean_object* setup);
 
 static int g_initialized = 0;
 static WolframLibraryData g_libData = NULL;
@@ -737,6 +738,23 @@ DLLEXPORT int leanlink_wl_constant_module(
     lean_object* io_res = leanlink_constant_module(handle, name);
     /* name consumed by leanlink_constant_module */
     return io_bytearray_to_mtensor(libData, io_res, &Res);
+}
+
+DLLEXPORT int leanlink_wl_trace_module(
+    WolframLibraryData libData, mint Argc, MArgument* Args, MArgument Res)
+{
+    ensure_thread();
+    int ierr = lazy_lean_init(); if (ierr) return ierr;
+    if (Argc != 5 || libData->AbortQ()) return LIBRARY_FUNCTION_ERROR;
+
+    lean_object* strings[5];
+    for (mint i = 0; i < Argc; ++i) {
+        char* argument = MArgument_getUTF8String(Args[i]);
+        strings[i] = lean_mk_string(argument);
+        libData->UTF8String_disown(argument);
+    }
+    lean_object* result = leanlink_trace_module(strings[0], strings[1], strings[2], strings[3], strings[4]);
+    return io_bytearray_to_mtensor(libData, result, &Res);
 }
 
 DLLEXPORT int leanlink_wl_decl_range(
