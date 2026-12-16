@@ -328,6 +328,8 @@ $getConstantFn := $getConstantFn = LibraryFunctionLoad[$ShimLib, "leanlink_wl_ge
 (* a type or a value as the table of its distinct subterms; $Failed with a shim older than 1.2.2 *)
 $getTypeSharedFn := $getTypeSharedFn = Quiet[LibraryFunctionLoad[$ShimLib, "leanlink_wl_get_type_shared", {Integer, "UTF8String"}, {Integer, 1}]]
 
+$getStatementFn := $getStatementFn = Quiet[LibraryFunctionLoad[$ShimLib, "leanlink_wl_get_statement", {Integer, "UTF8String"}, {Integer, 1}]]
+
 $getValueSharedFn := $getValueSharedFn = Quiet[LibraryFunctionLoad[$ShimLib, "leanlink_wl_get_value_shared", {Integer, "UTF8String"}, {Integer, 1}]]
 
 (* the types and values of many constants as one table of their distinct subterms, for the TypeTheory bridge; a shim

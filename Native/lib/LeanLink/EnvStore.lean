@@ -407,6 +407,26 @@ def bridgeQuotients : List Name := [`Quot, `Quot.mk, `Quot.lift, `Quot.ind]
 
 def bridgeStringConstants : Array Name := #[`String.ofList, `List.cons, `List.nil, `Char.ofNat, `Char]
 
+/-- Open a goal even when the module's source is unavailable. Neither the
+    expression nor its direct dependencies may come from the answer. In
+    particular, do not call getUsedConstants on the entire declaration. -/
+@[export leanlink_get_statement]
+def getStatementExport (handle : UInt64) (constName : @& String) : IO ByteArray := do
+  let store ← envStore.get
+  let some env := store[handle]? | return WXF.serialize (WXF.string "ERROR: invalid handle")
+  let some ci := env.find? (WXF.nameOfString constName) |
+    return WXF.serialize (WXF.string s!"ERROR: constant not found: {constName}")
+  let mut roots := ci.type.getUsedConstants
+  if (ci.type.find? fun | .lit (.strVal _) => true | _ => false).isSome then
+    roots := roots ++ bridgeStringConstants
+  if (ci.type.find? fun | .lit (.natVal _) => true | _ => false).isSome then
+    roots := roots.push ``Nat
+  return WXF.serialize (WXF.wlAssociation #[
+    (WXF.string "Kind", WXF.string (WXF.constantKind ci)),
+    (WXF.string "Universes", WXF.wlList (ci.levelParams.toArray.map fun n => WXF.string n.toString)),
+    (WXF.string "Constants", WXF.wlList (roots.map fun n => WXF.string n.toString)),
+    (WXF.string "Type", WXF.exprToSharedWXF ci.type)])
+
 /-- The constants a block, or a constant alone, declares, which its dependencies leave
     out, and its dependencies: what its members mention, the constants of a string
     literal if one occurs, each once, in order. -/

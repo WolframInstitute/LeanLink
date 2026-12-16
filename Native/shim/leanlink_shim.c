@@ -111,6 +111,7 @@ extern lean_object* leanlink_list_theorems(uint64_t handle, lean_object* filter)
 extern lean_object* leanlink_get_type(uint64_t handle, lean_object* name, uint32_t depth);
 extern lean_object* leanlink_get_value(uint64_t handle, lean_object* name, uint32_t depth);
 extern lean_object* leanlink_get_type_shared(uint64_t handle, lean_object* name);
+extern lean_object* leanlink_get_statement(uint64_t handle, lean_object* name);
 extern lean_object* leanlink_get_value_shared(uint64_t handle, lean_object* name);
 extern lean_object* leanlink_get_fields_table(uint64_t handle, lean_object* names);
 extern lean_object* leanlink_get_bridge_cone(uint64_t handle, lean_object* roots);
@@ -475,6 +476,22 @@ DLLEXPORT int leanlink_wl_get_type_shared(
 
     lean_object* io_res = leanlink_get_type_shared(handle, name);
     /* name consumed by leanlink_get_type_shared */
+    return io_bytearray_to_mtensor(libData, io_res, &Res);
+}
+
+/* The statement, level parameters and direct type dependencies only. */
+DLLEXPORT int leanlink_wl_get_statement(
+    WolframLibraryData libData, mint Argc, MArgument* Args, MArgument Res)
+{
+    ensure_thread();
+    int ierr = lazy_lean_init(); if (ierr) return ierr;
+    if (libData->AbortQ()) return LIBRARY_FUNCTION_ERROR;
+
+    uint64_t handle = (uint64_t)MArgument_getInteger(Args[0]);
+    char* input = MArgument_getUTF8String(Args[1]);
+    lean_object* name = lean_mk_string(input);
+    libData->UTF8String_disown(input);
+    lean_object* io_res = leanlink_get_statement(handle, name);
     return io_bytearray_to_mtensor(libData, io_res, &Res);
 }
 

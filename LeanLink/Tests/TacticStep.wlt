@@ -49,6 +49,23 @@ If[ MemberQ[$stepNat["Properties"], "CoreGoals"],
         TestID -> "Axioms-with-the-names-of-Lean-inductives-cannot-supply-step-dependencies"
     ];
     VerificationTest[
+        Block[{lean = LeanImportString["import Init\ndef warmProof : True := True.intro\n"], valid, other, solved, rejected},
+            WithCleanup[
+                valid = TypeTheoryProof["True", LeanToTypeTheory[lean, "True"]];
+                other = TypeTheoryProof["True", TypeTheoryEnvironment[TypeTheoryEnvironment[], {TypeTheoryAxiom["True", TypeUniverse[0]], TypeTheoryAxiom["True.intro", "True"]}]];
+                solved = LeanTactic["exact True.intro"][valid, "LeanEnvironment" -> lean];
+                rejected = LeanTactic["exact True.intro"][other, "LeanEnvironment" -> lean];
+                MatchQ[solved, TypeTheoryProof[_Association]] && solved["CoreGoals"] === {} && MatchQ[rejected, Failure["TacticDependencyMismatch", _]]
+                ,
+                LeanFreeEnvironment[lean]
+            ]
+        ]
+        ,
+        True
+        ,
+        TestID -> "A-warm-Lean-reference-still-checks-each-goals-own-dependencies"
+    ];
+    VerificationTest[
         $stepOpen = LeanTactic["intro n"][$stepNat];
         $stepProof = LeanTactic["simp"][$stepOpen];
         $stepEnv = TypeTheoryEnvironment[$stepProof["Environment"], {TypeTheoryTheorem[InteractiveNat, $stepProof]}];

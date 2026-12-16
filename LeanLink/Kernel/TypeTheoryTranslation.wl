@@ -58,13 +58,16 @@ LeanToTypeTheory[term : LeanTerm[data_Association], opts : OptionsPattern[]] := 
     ]
 ]
 
-LeanToTypeTheory[env_LeanEnvironment, name_String, opts : OptionsPattern[]] := LeanToTypeTheory[env, {name}, opts]
+LeanToTypeTheory[env_LeanEnvironment, name_String, opts : OptionsPattern[]] := With[{result = LeanToTypeTheory[env, {name}, opts]},
+    If[OptionValue["ProofStyle"] === "Goal" && AssociationQ[result], result[name], result]
+]
 
 LeanToTypeTheory[env_LeanEnvironment, names : {__String}, opts : OptionsPattern[]] := Block[{handle = extractHandle[env], $environmentTerms = First[env]},
+    If[OptionValue["ProofStyle"] === "Goal", Return[statementGoals[handle, names, OptionValue["Environment"]], Block]];
     If[ OptionValue["ProofStyle"] === "Tactics",
         Return[Replace[LeanTacticReplay[env, names, Sequence @@ FilterRules[{opts}, Options[LeanTacticReplay]]], result_Association :> result["Environment"]], Block]
     ];
-    If[OptionValue["ProofStyle"] =!= "Terms", Return[Failure["InvalidProofStyle", <|"MessageTemplate" -> "Use \"Terms\" or \"Tactics\" for \"ProofStyle\"."|>], Block]];
+    If[OptionValue["ProofStyle"] =!= "Terms", Return[Failure["InvalidProofStyle", <|"MessageTemplate" -> "Use \"Terms\", \"Tactics\" or \"Goal\" for \"ProofStyle\"."|>], Block]];
     If[ IntegerQ[handle],
         importConstants[handle, names, OptionValue["Environment"]],
         Failure["NoHandle", <|"MessageTemplate" -> "The environment has no native Lean environment.", "MessageParameters" -> {}|>]
@@ -1449,6 +1452,7 @@ TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPa
     prelude,
     $environment = environment,
     $typeTheoryLibraryNames,
+    $rawTacticImport = False,
     $declarationIndex,
     $constructorOwners,
     $blockOwners,
@@ -1470,9 +1474,18 @@ TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPa
     If[! MatchQ[leanEnvironment, None | _LeanEnvironment], bridgeFailure["InvalidLeanEnvironment", "Give a LeanEnvironment or None for \"LeanEnvironment\".", {}]];
     If[$exportProofStyle === "Tactics" && AnyTrue[names, replayedTheoremQ[environment, #]&], Return[exportReplayedTheorems[environment, names, leanEnvironment], Block]];
     prelude = TypeTheoryEnvironment["Prelude"];
-    $typeTheoryLibraryNames = typeTheoryLibraryNames[environment, prelude];
+    $typeTheoryLibraryNames = typeTheoryLibraryNames[environment, prelude, names];
     If[Length[names] === 1 && $exportProofStyle === "Tactics", $exportPrefix = liveStepPrefix[environment, First[names]]];
-    declarations = If[AssociationQ[$exportPrefix], Append[Normal[$exportPrefix["Base"]], WolframInstitute`TypeTheory`PackageScope`declarationOf[environment, $exportPrefix["Key"], "Exact"]], Normal[environment]];
+    declarations = Which[
+        TrueQ[$renderGoal] && $rawTacticImport && names === {LeanLinkGoalProbe},
+            {WolframInstitute`TypeTheory`PackageScope`declarationOf[environment, HoldComplete[LeanLinkGoalProbe], "Exact"]}
+        ,
+        AssociationQ[$exportPrefix],
+            Append[stepBaseDeclarations[$exportPrefix["Base"]], WolframInstitute`TypeTheory`PackageScope`declarationOf[environment, $exportPrefix["Key"], "Exact"]]
+        ,
+        True,
+            Normal[environment]
+    ];
     $exportDeclarations = declarations;
     (* In a tactic proof Lean infers the implicit arguments of congrArg. Keep the
        explicit proof and its own argument order in the term exporter. *)
@@ -1621,7 +1634,7 @@ $typeTheoryLibraryNames = <||>
    empty store. Its strings name Lean constants. The goal printer adds
    LeanLinkGoalProbe and the exporter identifies the local theorem by
    its recorded script. Preserve the library lookup for mixed stores. *)
-typeTheoryLibraryNames[env_, prelude_] := Block[{keys = Keys[env], strings, known = Select[Keys[prelude], StringQ]},
+typeTheoryLibraryNames[env_, prelude_, requested_] := Block[{keys = Keys[env], strings, known = Select[Keys[prelude], StringQ]},
     strings = Select[keys, StringQ];
     If[SubsetQ[known, strings], Return[AssociationMap[True&, strings], Block]];
     With[{library = If[StringQ[First[env]["LibraryName"]], First[env], First[env]["Library"]]},
@@ -1631,8 +1644,9 @@ typeTheoryLibraryNames[env_, prelude_] := Block[{keys = Keys[env], strings, know
             ,
             library === None
                 && (TrueQ[$renderGoal] || $exportProofStyle === "Tactics")
-                && AllTrue[keys, MatchQ[#, _String | InductiveRecursor[_String] | InductiveRecursor[_String, _Integer] | LeanLinkGoalProbe]&],
-                AssociationMap[True&, Intersection[known, strings]]
+                && AllTrue[keys, MatchQ[#, _String | InductiveRecursor[_String] | InductiveRecursor[_String, _Integer]] || MemberQ[requested, #]&],
+                $rawTacticImport = True;
+                <||>
             ,
             True,
                 typeTheoryLibraryNames[]
@@ -1739,8 +1753,7 @@ declarationText[TypeTheoryAxiom[name_, type_, options___]] := Block[{$universeNa
     "axiom "
     <> leanName[HoldComplete[name]]
     <> universeSuffix[]
-    <> " : "
-    <> If[TrueQ[$interactiveHeader] && HoldComplete[name] === HoldComplete[LeanLinkGoalProbe] && $stepTelescope =!= None, stepTelescopeText[$environment, $stepTelescope], leanText[type, <||>]]
+    <> " : " <> If[TrueQ[$renderGoal] && HoldComplete[name] === HoldComplete[LeanLinkGoalProbe] && $stepTelescope =!= None, stepTelescopeText[$environment, $stepTelescope], leanText[type, <||>]]
 ]
 
 (* an instance of a class is Lean's instance too, and an opaque definition Lean's opaque *)
@@ -1753,11 +1766,13 @@ declarationText[TypeTheoryDefinition[name_, Typed[value_, type_], options___]] :
 
 declarationText[TypeTheoryTheorem[name_, statement_, proof_, options___]] := Block[{$universeNames = universeNames[HoldComplete[options]], tactics},
     tactics = If[$exportProofStyle === "Tactics", recordedLeanTactics[HoldComplete[options]], {}];
-    "theorem "
-    <> leanName[HoldComplete[name]]
-    <> universeSuffix[]
-    <> " : " <> leanText[statement, <||>]
-    <> If[tactics === {}, " :=\n  " <> leanText[proof, <||>], " := by\n" <> tacticScriptText[HoldComplete[name], tactics]]
+    "theorem " <> leanName[HoldComplete[name]] <> universeSuffix[] <> " : " <> If[ tactics === {},
+        leanText[statement, <||>]
+        ,
+        With[{type = WolframInstitute`TypeTheory`PackageScope`constantRecord[$environment, HoldComplete[name]]["Type"]},
+            If[FreeQ[type, _WolframInstitute`TypeTheory`PackageScope`localDefinition], leanText[statement, <||>], stepTelescopeText[$environment, type]]
+        ]
+    ] <> If[tactics === {}, " :=\n  " <> leanText[proof, <||>], " := by\n" <> tacticScriptText[HoldComplete[name], tactics]]
 ]
 
 (* in its constructors' types the inductive type is a local of Lean's, named without universe levels, as
@@ -1839,7 +1854,9 @@ leanText[TypeUniverse[level_], scope_Association] := Replace[levelText[level], {
 
 (* Re-elaborating a literal nested in OfNat.ofNat as source notation
    would add another instance and another literal at every step. *)
-leanText[n_Integer, scope_Association] := If[TrueQ[$interactiveHeader], "(nat_lit " <> IntegerString[n] <> ")", "(" <> ToString[n] <> " : Nat)"]
+(* A raw Lean expression may already apply OfNat.ofNat to this argument.
+   Re-elaborating a second numeral can hide the literal from omega. *)
+leanText[n_Integer, scope_Association] := If[TrueQ[$interactiveHeader] || TrueQ[$rawTacticImport], "(nat_lit " <> IntegerString[n] <> ")", "(" <> ToString[n] <> " : Nat)"]
 
 leanText[Construct[head_, arguments___], scope_Association] := applicationText[HoldComplete[head], HoldComplete /@ Unevaluated[{arguments}], scope]
 
@@ -1894,7 +1911,7 @@ addBinderText[{texts_List, scope_Association}, binder_HoldComplete] := Block[{pa
 (* every application is explicit, so an instance-implicit binder whose type Lean has as no class may be an
    implicit one *)
 
-leanBinderKind[parts_Association] := If[parts["Kind"] === "InstanceImplicit" && ! leanClassQ[resultHead[parts["Type"]]], "Implicit", parts["Kind"]]
+leanBinderKind[parts_Association] := If[parts["Kind"] === "InstanceImplicit" && ! TrueQ[$rawTacticImport] && ! leanClassQ[resultHead[parts["Type"]]], "Implicit", parts["Kind"]]
 
 binderParts[HoldComplete[Typed[name_, type_]]] := <|"Name" -> HoldComplete[name], "Type" -> HoldComplete[type], "Kind" -> "Explicit"|>
 

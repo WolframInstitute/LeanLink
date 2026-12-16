@@ -4,6 +4,48 @@
    Only the statement and its prerequisites go to Lean. The local axiom is
    a printer input, never a premise in either proof environment. *)
 
+(* An exercise starts with the statement alone. The native call reads
+   only ConstantInfo.type and the declaration's level parameters. A batch
+   of goals shares a checked environment excluding every answer. *)
+statementInfo[handle_, name_] := Block[{data},
+    If[! MatchQ[$getStatementFn, _LibraryFunction], bridgeFailure["StatementUnavailable", "The installed LeanLink library does not support statement import.", {}]];
+    data = Quiet[decodeWXF[$getStatementFn[handle, name]]];
+    If[ ! MatchQ[data, KeyValuePattern[{"Kind" -> _String, "Universes" -> {___String}, "Constants" -> {___String}, "Type" -> LeanShared[{__}]}]],
+        bridgeFailure["UnknownConstant", "Lean has no statement for `1`.", {name}]
+    ];
+    If[! MemberQ[{"theorem", "axiom"}, data["Kind"]], bridgeFailure["TheoremExpected", "Expected a theorem or an axiom at `1`.", {name}]];
+    data
+]
+
+withheldGoals[TypeTheoryProof[data_Association], names_List] := Construct[TypeTheoryProof, Append[data, "LeanLinkTargets" -> names]]
+
+statementProof[seed_, info_, targets_] := Block[{type = sharedCore[First[info["Type"]]], verified},
+    verified = WolframInstitute`TypeTheory`PackageScope`catchKernelFailure[WolframInstitute`TypeTheory`PackageScope`withKernelCaches[WolframInstitute`TypeTheory`PackageScope`propositionQ[seed, <||>, type]]];
+    If[! TrueQ[verified], bridgeFailure["TheoremExpected", "The declaration does not state a proposition in this TypeTheory environment.", {}]];
+    withheldGoals[initialReplay[seed, type, info["Universes"]], targets]
+]
+
+statementGoals[handle_, names_List, base_] := catchBridgeFailure @ Block[{targets = DeleteDuplicates[names], statements, roots, cone, seed, shared, $goalAliases = None, $goalUniverses = None},
+    If[! liveEnvironmentQ[handle], bridgeFailure["NoHandle", "Opening a goal needs a live Lean environment.", {}]];
+    If[! AllTrue[targets, traceTheoremNameQ], bridgeFailure["InvalidTheorem", "Give nonempty Lean theorem names.", {}]];
+    If[! MatchQ[base, Automatic | TypeTheoryEnvironment[_Symbol]], bridgeFailure["InvalidEnvironment", "Give a TypeTheory environment or Automatic.", {}]];
+    If[base =!= Automatic && AnyTrue[targets, KeyExistsQ[base, #]&], bridgeFailure["TacticTargetPresent", "The initial environment already contains a requested theorem.", {}]];
+    statements = AssociationMap[statementInfo[handle, #]&, targets];
+    roots = Union[Catenate[#["Constants"]& /@ Values[statements]]];
+    If[Intersection[targets, roots] =!= {}, bridgeFailure["TacticTargetPresent", "A statement refers to a withheld theorem.", {}]];
+    withImportState[
+        handle
+        ,
+        cone = If[roots === {}, {}, bridgeCone[roots]];
+        If[ base =!= Automatic,
+            shared = Select[cone, KeyExistsQ[base, constantName[#]]&];
+            If[shared =!= {}, checkReplayContext[base, replayDependencies[Automatic, shared, targets]]]
+        ];
+        seed = checkedReplayDependencies[base, cone, targets];
+        Map[statementProof[seed, #, targets]&, statements]
+    ]
+]
+
 goalExportNames[needed_, prelude_] := Block[{declared, names, printed, shadowed},
     declared = WolframInstitute`TypeTheory`PackageScope`environmentNames[$environment];
     names = KeyTake[Join[$preludeLeanNames, $tacticPreludeNames], declared];
@@ -31,7 +73,7 @@ goalHeader[data_, name_String] := Block[{env = data["Environment"], printer, tex
     If[ ! ListQ[selected] || ! AllTrue[selected, IntegerQ[#] && Between[#, {1, Length[keys]}]&] || ! DuplicateFreeQ[selected],
         bridgeFailure["TacticPremises", "The premise list does not match the initial goal environment.", {}]
     ];
-    text = Block[{$stepTelescope = If[TrueQ[$interactiveHeader] && ! FreeQ[data["Statement"], _WolframInstitute`TypeTheory`PackageScope`localDefinition], data["Statement"], None]},
+    text = Block[{$stepTelescope = If[FreeQ[data["Statement"], _WolframInstitute`TypeTheory`PackageScope`localDefinition], None, data["Statement"]]},
         TypeTheoryToLean[printer, Append[First /@ keys[[selected]], LeanLinkGoalProbe]]
     ];
     If[FailureQ[text], Throw[text, $bridgeTag]];
@@ -65,7 +107,29 @@ goalImports[context_LeanEnvironment] := Block[{h = extractHandle[context], modul
     StringRiffle[("import " <> #&) /@ modules, "\n"] <> "\n"
 ]
 
-goalDependencySeed[env_, cone_, name_] := Block[{shared, shadow, known, $goalNatRoles = {}},
+(* Consecutive goals often share a large import. Only cache a reference
+   built from scratch on this handle. It is never the user's environment.
+   The caller still compares every declaration, including theorem axioms.
+   A changed handle, aliases or an unrelated cone starts a new check. *)
+$stepReferenceOwner = None
+
+goalReference[overlap_, name_] := Block[{base = Automatic, prior, reference},
+    If[$goalAliases =!= <||> || ! liveEnvironmentQ[$handle], Return[checkedReplayDependencies[If[KeyExistsQ[$goalAliases, "Nat"], TypeTheoryEnvironment["Prelude"], Automatic], overlap, {name}], Block]];
+    prior = handleInfo[$handle, "GoalReference"];
+    If[MatchQ[prior, {_List, TypeTheoryEnvironment[_Symbol]}] && SubsetQ[overlap, First[prior]], base = Last[prior]];
+    reference = checkedReplayDependencies[base, overlap, {name}];
+    If[ Length[reference] <= 25000,
+        If[liveEnvironmentQ[$stepReferenceOwner] && $stepReferenceOwner =!= $handle, $handleSource[$stepReferenceOwner] = KeyDrop[$handleSource[$stepReferenceOwner], "GoalReference"]];
+        $stepReferenceOwner = $handle;
+        $handleSource[$handle, "GoalReference"] = {overlap, reference}
+    ];
+    reference
+]
+
+goalDependencySeed[env_, cone_, name_, targets_ : {}] := Block[{shared, shadow, known, $goalNatRoles = {}},
+    If[ ! MatchQ[targets, {___String}] || Intersection[targets, cone] =!= {} || AnyTrue[targets, KeyExistsQ[env, #]&],
+        bridgeFailure["TacticTargetPresent", "The proposed proof depends on a theorem whose statement was opened as a goal.", {}]
+    ];
     If[KeyExistsQ[$goalAliases, "Nat"] && natOperationsQ[], $goalNatRoles = Keys[Information[env, "NaturalNumbers"]["Operations"]]];
     (* A pre-existing Lean-named declaration cannot silently supply an
        assumption for a newly imported dependency. Generated declarations
@@ -76,7 +140,7 @@ goalDependencySeed[env_, cone_, name_] := Block[{shared, shadow, known, $goalNat
         (* The comparison must start with the same natural number type.
            A direct Lean import registers "Nat" in the empty environment.
            Only a goal using the prelude aliases starts with its Nat. *)
-        shadow = checkedReplayDependencies[If[KeyExistsQ[$goalAliases, "Nat"], TypeTheoryEnvironment["Prelude"], TypeTheoryEnvironment[]], bridgeCone[shared], {name}];
+        shadow = goalReference[bridgeCone[shared], name];
         checkReplayContext[env, shadow]
     ];
     checkedReplayDependencies[env, cone, {name}]
@@ -98,12 +162,12 @@ checkGoalProof[data_, name_, method_, lean_, issued_, setup_] := Block[{h = extr
         h
         ,
         cone = bridgeCone[replayConstants[trace]];
-        seed = goalDependencySeed[data["Environment"], cone, name];
+        seed = goalDependencySeed[data["Environment"], cone, name, Lookup[data, "LeanLinkTargets", {}]];
         replay = Block[{$goalUniverses = AssociationThread[trace["universes"], levels], $coreTerms = <||>},
             prepareReplay[seed, trace, term, method, source, data]
         ];
         goal = <|"Declarations" -> Length[Normal[data["Environment"]]], "Constants" -> Length[data["Environment"]], "Included" -> Lookup[data, "Included", {}]|>;
-        replay["Annotation", "LeanLink", "Goal"] = goal;
+        replay["Annotation", "LeanLink", "Goal"] = Join[goal, KeyTake[data, "LeanLinkTargets"]];
         checked = declareReplays[replay["Proof"]["Environment"], <|name -> replay|>];
         Join[replay, <|"Environment" -> checked, "LeanSource" -> source|>]
     ]
@@ -152,6 +216,32 @@ LeanTacticReplay[proof_TypeTheoryProof, script_String, OptionsPattern[{"Name" ->
         ]
     ]
 
+(* Normal supplies the declaration order, registrations and options, but
+   reading its surface notation back can erase a binder name or expand a
+   let. Keep the actual core terms of the imported Lean declarations.
+   The environment constructor checks them again, including every member
+   and constructor of a mutually inductive block. *)
+goalCoreTypes[env_, entries_List] := Function[entry, First[entry] -> replayRecord[env, First[entry]]["Type"]] /@ entries
+
+goalCoreDeclaration[env_, decl : TypeTheoryAxiom[name_String, _, ___]] := ReplacePart[decl, 2 -> replayRecord[env, name]["Type"]]
+
+goalCoreDeclaration[env_, decl : TypeTheoryTheorem[name_String, _, _, ___]] := With[{record = replayRecord[env, name]},
+    ReplacePart[decl, {2 -> record["Type"], 3 -> record["Value"]}]
+]
+
+goalCoreDeclaration[env_, decl : TypeTheoryDefinition[name_String, Typed[_, _], ___]] := With[{record = replayRecord[env, name]},
+    ReplacePart[decl, {{2, 1} -> record["Value"], {2, 2} -> record["Type"]}]
+]
+
+goalCoreDeclaration[env_, decl : TypeTheoryInductiveType[name_String, _, cons : {Rule[_String, _]...}, ___]] := ReplacePart[decl, {2 -> replayRecord[env, name]["Type"], 3 -> goalCoreTypes[env, cons]}]
+
+goalCoreDeclaration[env_, decl : TypeTheoryInductiveType[types : {Rule[_String, _]..}, cons : {Rule[_String, _]...}, ___]] := ReplacePart[
+    decl,
+    {1 -> goalCoreTypes[env, types], 2 -> goalCoreTypes[env, cons]}
+]
+
+goalCoreDeclaration[_, decl_] := decl
+
 (* Rebuild only the declarations that were available before the script
    introduced dependencies. Never extract the tactic code from the archive. *)
 goalPrefix[env_, info_] := Block[{declarations, count, seed, standard, prefix, prelude},
@@ -167,7 +257,7 @@ goalPrefix[env_, info_] := Block[{declarations, count, seed, standard, prefix, p
         ,
         seed = TypeTheoryEnvironment[]
     ];
-    If[prefix =!= {}, seed = TypeTheoryEnvironment[seed, prefix, Sequence @@ batchOptions[]]];
+    If[prefix =!= {}, seed = TypeTheoryEnvironment[seed, goalCoreDeclaration[env, #]& /@ prefix, Sequence @@ batchOptions[]]];
     If[! MatchQ[seed, TypeTheoryEnvironment[_Symbol]] || Length[seed] =!= info["Constants"], bridgeFailure["TacticOriginRequired", "The declarations before this proof could not be reconstructed.", {}]];
     seed
 ]
@@ -199,6 +289,7 @@ exportGoalProof[env_, name_, origin_, context_] := Block[{$goalAliases, source, 
     base = goalPrefix[env, origin["Goal"]];
     record = replayRecord[env, name];
     data = <|"Environment" -> base, "Statement" -> record["Type"], "UniverseParameters" -> record["UniverseParameters"], "Included" -> Lookup[origin["Goal"], "Included", {}]|>;
+    data = Join[data, KeyTake[origin["Goal"], "LeanLinkTargets"]];
     header = goalHeader[data, name];
     If[! StringContainsQ[source, header], bridgeFailure["TacticStatement", "The expected statement of `1` has changed.", {name}]];
     lean = recompileGoal[context, source];

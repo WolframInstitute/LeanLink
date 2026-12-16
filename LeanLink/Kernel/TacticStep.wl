@@ -49,6 +49,7 @@ stepCanonicalGoals[proof_] := Block[{data = tacticProofData[proof], ids, rules, 
 extendStepProof[proof_, seed_] := Block[{data = tacticProofData[proof], initial, result},
     If[proof["Environment"] === seed, Return[proof, Block]];
     initial = WolframInstitute`TypeTheory`PackageScope`newProofState[seed, data["Statement"], data["UniverseParameters"]];
+    If[KeyExistsQ[data, "LeanLinkTargets"], initial = withheldGoals[initial, data["LeanLinkTargets"]]];
     result = Fold[replayAction[#1, #2, "prefix"]&, initial, proof["Tactics"]];
     If[ result["Tactics"] =!= proof["Tactics"] || Length[stepDelayedIds[tacticProofData[result]]] =!= Length[stepDelayedIds[data]] || stepCanonicalGoals[result] =!= stepCanonicalGoals[proof],
         bridgeFailure["TacticPrefix", "The previous steps did not reproduce the current goals.", {}]
@@ -176,7 +177,7 @@ checkLeanStep[proof_, goals_, text_, handle_, request_, plan_, response_] := Blo
     withImportState[
         handle
         ,
-        seed = goalDependencySeed[proof["Environment"], If[constants === {}, {}, bridgeCone[constants]], "TypeTheory.LeanLinkGoalProbe"];
+        seed = goalDependencySeed[proof["Environment"], If[constants === {}, {}, bridgeCone[constants]], "TypeTheory.LeanLinkGoalProbe", Lookup[tacticProofData[proof], "LeanLinkTargets", {}]];
         verifyStepGoals[seed, proof, goals, before, order, suspended];
         state = extendStepProof[proof, seed];
         If[ suspended =!= <||>,
@@ -391,37 +392,41 @@ stepTelescopePlan[data_, goals_] := Block[{
     <|"Types" -> Values[statements], "Layout" -> Values[layouts], "Schedule" -> Lookup[positions, schedule], "Suspended" -> Values[suspended], "Holes" -> KeyMap[positions, holes]|>
 ]
 
-(* Ordinary TypeTheory readback eliminates a let by substitution. An
-   interactive tactic can still name, generalize or clear that local, so
-   keep its binding in the type sent to Lean. The disposable identifiers
-   below are replaced by the original names when Lean opens the scope. *)
-stepTelescopeText[env_, term_] := Block[{current = term, context = <||>, scope = <||>, pieces, id, key, name, domain, prefix, body, kind, value, binder},
-    pieces = Last[Reap[
-        While[MemberQ[coreHead /@ {"dependentFunctionType", "localDefinition"}, Head[current]],
-            id = WolframInstitute`TypeTheory`PackageScope`freshFreeVariable[];
-            name = "leanLinkLocal" <> IntegerString[Length[context] + 1];
-            key = HoldComplete @@ {name};
-            domain = current[[2]];
-            prefix = name <> " : " <> assignmentCoreText[env, domain, scope, context];
-            If[ Head[current] === coreHead["localDefinition"],
-                value = current[[3]];
-                body = current[[4]];
-                Sow["(let " <> prefix <> " := " <> assignmentCoreText[env, value, scope, context] <> "; ", $stepBinder];
-                context = WolframInstitute`TypeTheory`PackageScope`extendLocalDefinition[context, id, key, domain, value]
-                ,
-                body = current[[3]];
-                binder = current[[4]];
-                kind = Replace[binder, {s_String, _} :> s];
-                Sow["(" <> bracketed[kind, prefix] <> " -> ", $stepBinder];
-                context = WolframInstitute`TypeTheory`PackageScope`extendContext[context, id, key, domain, binder]
-            ];
-            AssociateTo[scope, key -> name];
-            current = WolframInstitute`TypeTheory`PackageScope`instantiateBoundVariable[body, coreHead["freeVariable"][id]]
-        ]
+(* Ordinary TypeTheory readback substitutes the value of a let. Lean's
+   extract_lets and lift_lets also need lets inside applications, domains
+   and lambda bodies. Open only paths to these binders. Read back the
+   remaining subterms with their usual explicit arguments and levels. *)
+stepTelescopeText[env_, term_, scope_ : <||>, context_ : <||>] := Block[{head = Head[term], spine, fn, id, key, name, prefix, domain, value, binder, kind, body, nested},
+    If[FreeQ[term, _WolframInstitute`TypeTheory`PackageScope`localDefinition], Return[assignmentCoreText[env, term, scope, context], Block]];
+    If[ head === coreHead["application"],
+        spine = WolframInstitute`TypeTheory`PackageScope`applicationSpine[term];
+        fn = stepTelescopeText[env, First[spine], scope, context];
+        (* (@Eq) resumes implicit insertion before the type argument.
+           Keep the @ and all arguments in the same application. *)
+        If[Head[First[spine]] === coreHead["constantReference"] && StringStartsQ[fn, "(@"] && StringEndsQ[fn, ")"], fn = StringTake[fn, {2, -2}]];
+        Return["(" <> fn <> StringJoin[(" (" <> stepTelescopeText[env, #, scope, context] <> ")")& /@ Last[spine]] <> ")", Block]
+    ];
+    If[head === coreHead["projection"], Return["(" <> stepTelescopeText[env, term[[3]], scope, context] <> ")." <> IntegerString[term[[2]] + 1], Block]];
+    If[! MemberQ[coreHead /@ {"dependentFunctionType", "lambdaAbstraction", "localDefinition"}, head], bridgeFailure["TacticStatement", "Cannot recover a let inside this goal.", {}]];
+    id = WolframInstitute`TypeTheory`PackageScope`freshFreeVariable[];
+    name = "leanLinkLocal" <> IntegerString[Length[context] + 1];
+    key = HoldComplete @@ {name};
+    domain = term[[2]];
+    prefix = name <> " : " <> stepTelescopeText[env, domain, scope, context];
+    If[ head === coreHead["localDefinition"],
+        value = term[[3]];
+        body = term[[4]];
+        prefix = "(let " <> prefix <> " := " <> stepTelescopeText[env, value, scope, context] <> "; ";
+        nested = WolframInstitute`TypeTheory`PackageScope`extendLocalDefinition[context, id, key, domain, value]
         ,
-        $stepBinder
-    ]];
-    StringJoin[pieces, assignmentCoreText[env, current, scope, context], ConstantArray[")", Length[context]]]
+        body = term[[3]];
+        binder = term[[4]];
+        kind = Replace[binder, {s_String, _} :> s];
+        prefix = If[head === coreHead["lambdaAbstraction"], "(@fun " <> bracketed[kind, prefix] <> " => ", "(" <> bracketed[kind, prefix] <> " -> "];
+        nested = WolframInstitute`TypeTheory`PackageScope`extendContext[context, id, key, domain, binder]
+    ];
+    body = WolframInstitute`TypeTheory`PackageScope`instantiateBoundVariable[body, coreHead["freeVariable"][id]];
+    prefix <> stepTelescopeText[env, body, Append[scope, key -> name], nested] <> ")"
 ]
 
 Options[applyLeanStep] = {"LeanEnvironment" -> None, "Include" -> {}}
@@ -542,6 +547,17 @@ liveStepPrefix[env_, name_] := Block[{original, seed, keys, earlier, added, key 
     If[! AllTrue[added, leanSideQ], Return[None, Block]];
     If[! AllTrue[earlier, WolframInstitute`TypeTheory`PackageScope`constantRecord[env, #] === WolframInstitute`TypeTheory`PackageScope`constantRecord[seed, #]&], Return[None, Block]];
     <|"Seed" -> seed, "Base" -> original, "Key" -> key|>
+]
+
+(* For a goal on a raw Lean import the original declarations are in the
+   Lean environment. Do not read back thousands of proof terms to print
+   the one theorem just proved. A prefix with local scripts still needs
+   those declarations, so use the ordinary dependency walk there. *)
+stepBaseDeclarations[base_] := If[ TrueQ[$rawTacticImport] &&
+    AllTrue[WolframInstitute`TypeTheory`PackageScope`environmentNames[base], Function[key, ! KeyExistsQ[WolframInstitute`TypeTheory`PackageScope`constantRecord[base, key], "Tactics"]]],
+    {}
+    ,
+    Normal[base]
 ]
 
 (* Text from an archived Origin is data. Only an action actually issued
