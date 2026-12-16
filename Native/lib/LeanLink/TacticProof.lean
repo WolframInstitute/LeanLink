@@ -1016,13 +1016,13 @@ private def wireHoles (m : MetavarContext) (lifted : Array (MVarId × MVarId))
   return m
 
 private def stepSnapshot (m : MetavarContext) (roots : Array MVarId)
-    (suspended : Array (MVarId × Nat)) (fresh : Std.HashMap MVarId Expr := {}) : TermElabM Json := do
+    (suspended : Array MVarId) (fresh : Std.HashMap MVarId Expr := {}) : TermElabM Json := do
   let mut entries := #[]
   for root in roots do
     let parent ← root.getDecl
     let expected := fresh[root]?.getD (kernelNumerals (stepTelescope m parent))
     if expected.hasFVar || expected.hasLooseBVars || expected.hasLevelMVar || expected.hasSorry ||
-        (expected.collectMVars {}).result.any (fun id => !roots.contains id && !suspended.any (·.1 == id)) then
+        (expected.collectMVars {}).result.any (fun id => !roots.contains id && !suspended.contains id) then
       throwError "unbound variable in open goal"
     entries := entries.push <| Json.mkObj [("id", toJson root.name.toString), ("target", encoded expected)]
   return Json.arr entries
@@ -1037,6 +1037,108 @@ private def surfaceNumerals (type : Expr) : Expr :=
     else match e with
       | .lit (.natVal n) => some (mkNatLit n)
       | _ => none
+
+-- Encode the checked changes to a list of goals. Both a new interactive
+-- call and an existing LeanState use the same assignment and scope checks.
+private def encodeStep (decl : Name) (base : Environment)
+    (roots : Array MVarId) (parents : Array MetavarDecl) (initial : Json)
+    (lifted : Array (MVarId × MVarId)) (held : Array (MVarId × Nat))
+    (schedule : Array Nat) (recordIdle : Bool) (goals : List MVarId)
+    (saved : Bool := false) :
+    TermElabM (Json × Option Environment) := do
+  let some first := roots[0]? | throwError "no open goal"
+  let mut suspended := held.map fun (id, p) => (id, toJson p)
+  let pending ← goals.filterM fun g => return !(← g.isAssigned)
+  for (g, _) in suspended do
+    if (← g.isAssigned) || pending.contains g then throwError "an unfinished witness was reassigned"
+  let m ← getMCtx
+  let mut wire := wireHoles m lifted pending.toArray
+  for (outer, inner) in lifted do
+    if pending.contains inner then continue
+    let incomplete := (instantiate m (mkMVar inner)).hasExprMVar
+    if incomplete then
+      -- This step created a new goal inside a lifted hole. Preserve
+      -- the outer reference in its siblings until the last child closes.
+      wire := { wire with eAssignment := wire.eAssignment.erase outer, dAssignment := wire.dAssignment.erase outer }
+    if incomplete || !roots.contains inner then
+      -- A previous saved step can have assigned the body to a term
+      -- with holes. Its original id, unlike its position, survives.
+      let key := if saved then toJson inner.name.toString else toJson (roots.idxOf inner + 1)
+      suspended := suspended.push (outer, key)
+  let mut fresh : Std.HashMap MVarId Expr := {}
+  let siblings := pending.filter (roots.contains ·) ++ (suspended.map Prod.fst).toList
+  let children ← (pending.filter fun g => !roots.contains g).toArray.mapM fun g => return (g, ← g.getDecl)
+  if pending.eraseDups.length != pending.length then throwError "duplicate subgoal"
+  let mut steps := #[]
+  let mut retained := false
+  for position in schedule do
+    if position > roots.size then continue
+    let root := roots[position-1]!
+    if pending.contains root then continue
+    unless ← root.isAssigned do throwError "a goal disappeared without an assignment"
+    let (row, entries, used) ← transition decl base root parents[position-1]! children siblings wire
+    retained := retained || used
+    steps := steps.push row
+    for (id, value) in entries do fresh := fresh.insert id value
+  if steps.isEmpty && recordIdle then
+    let (row, _, used) ← transition decl base first parents[0]! #[(first, ← first.getDecl)] (siblings.erase first) wire
+    retained := retained || used
+    steps := steps.push row
+  let final ← stepSnapshot wire pending.toArray (suspended.map Prod.fst) fresh
+  let refs := suspended.map fun (id, p) =>
+    Json.mkObj [("id", toJson id.name.toString), ("position", p)]
+  let value := Json.mkObj [("before", initial), ("final", final), ("steps", Json.arr steps),
+    ("suspended", Json.arr refs), ("after", toJson (ids pending))]
+  let generated ← getEnv
+  return (value, if retained then some generated else none)
+
+-- Read the two saved metavariable contexts. In particular we do not
+-- parse or execute the recorded tactic, or inspect the theorem value.
+private def savedStep (base : Environment) (prev next : ProofState) :
+    TermElabM (Json × Option Environment) := do
+  let before := prev.metaState.mctx
+  let roots := prev.goals.toArray
+  let parents ← roots.mapM fun g => do
+    let some d := before.decls.find? g | throwError "missing saved goal"
+    pure d
+  -- A postponed substitution under binders is an application of an
+  -- outer function to its locals. Refine records its body as the goal.
+  -- Match the two using Lean's delayed assignment, never display names.
+  let mut lifted := #[]
+  let mut hidden := #[]
+  for d in parents do
+    for id in ((stepTelescope before d).collectMVars {}).result do
+      if roots.contains id || lifted.any (·.1 == id) then continue
+      let some a := before.getDelayedMVarAssignmentCore? id
+        | throwError "unbound variable in saved goal"
+      lifted := lifted.push (id, a.mvarIdPending)
+      unless roots.contains a.mvarIdPending do hidden := hidden.push id
+  let wire := wireHoles before lifted roots
+  let initial ← stepSnapshot wire roots hidden
+  -- A dependent goal can precede its witness. If a single command
+  -- assigned both, check the witness first and keep the final order.
+  let deps := parents.map fun d => ((stepTelescope wire d).collectMVars {}).result
+  let mut order : Array Nat := #[]
+  for _ in [:roots.size] do
+    let some i := (Array.range roots.size).find? fun i =>
+        !order.contains (i+1) && deps[i]!.all (fun id => hidden.contains id || order.contains (roots.idxOf id + 1))
+      | throwError "a goal depends on a missing or cyclic witness"
+    order := order.push (i+1)
+  let decl := Name.str `LeanLinkState ("step" ++ toString next.parent)
+  encodeStep decl base roots parents initial lifted #[] order
+    (deps.all (·.isEmpty)) next.goals (saved := true)
+
+def savedTransition (base : Environment) (prev next : ProofState) :
+    IO (Json × Option Environment) := do
+  let ctx : Core.Context := {
+    fileName := "<LeanState>", fileMap := FileMap.ofString ""
+    options := Elab.async.set {} false
+  }
+  let action := savedStep base prev next
+  let result ← ((action.run' |>.run' (s := next.metaState)).run ctx next.coreState).toIO'
+  match result with
+  | .error e => throw (IO.userError (← e.toMessageData.toString))
+  | .ok (value, _) => return value
 
 -- Only the assignments, their open holes and their typed local contexts
 -- leave this fresh elaboration state. No declaration of the target exists.
@@ -1078,52 +1180,15 @@ def runGoal (decl : Name) (r : GoalRequest) (types : Array Syntax) (tac : Syntax
     -- Keep it opaque here too, outside the tactic's list of open goals.
     if r.visible > positions.size then throwError "incorrect number of visible goals"
     let roots := (positions.take r.visible).map fun p => known[p]!
-    let mut suspended := (positions.extract r.visible positions.size).map fun p => (known[p]!, p)
+    let suspended := (positions.extract r.visible positions.size).map fun p => (known[p]!, p)
     let some first := roots[0]? | throwError "no open goal"
     let parents ← roots.mapM fun g => g.getDecl
-    let initial ← stepSnapshot (wireHoles (← getMCtx) lifted roots) roots suspended
+    let initial ← stepSnapshot (wireHoles (← getMCtx) lifted roots) roots (suspended.map Prod.fst)
     unless tac.isOfKind `Lean.Parser.Term.byTactic do throwError "expected a tactic sequence"
     let goals ← Tactic.run first do
       Tactic.setGoals roots.toList
       Tactic.evalTactic tac[1]
     Term.synthesizeSyntheticMVarsNoPostponing
-    let pending ← goals.filterM fun g => return !(← g.isAssigned)
-    for (g, _) in suspended do
-      if (← g.isAssigned) || pending.contains g then throwError "an unfinished witness was reassigned"
-    let m ← getMCtx
-    let mut wire := wireHoles m lifted pending.toArray
-    for (outer, inner) in lifted do
-      if pending.contains inner then continue
-      if (instantiate m (mkMVar inner)).hasExprMVar then
-        -- This step created a new goal inside a lifted hole. Preserve
-        -- the outer reference in its siblings until the last child closes.
-        wire := { wire with eAssignment := wire.eAssignment.erase outer, dAssignment := wire.dAssignment.erase outer }
-        suspended := suspended.push (outer, roots.idxOf inner + 1)
-    let mut fresh : Std.HashMap MVarId Expr := {}
-    let siblings := pending.filter (roots.contains ·) ++ (suspended.map Prod.fst).toList
-    let children ← (pending.filter fun g => !roots.contains g).toArray.mapM fun g => return (g, ← g.getDecl)
-    if pending.eraseDups.length != pending.length then throwError "duplicate subgoal"
-    let mut steps := #[]
-    let mut retained := false
-    for position in schedule do
-      if position > r.visible then continue
-      let root := known[position]!
-      if pending.contains root then continue
-      unless ← root.isAssigned do throwError "a goal disappeared without an assignment"
-      let (row, entries, used) ← transition decl base root parents[position-1]! children siblings wire
-      retained := retained || used
-      steps := steps.push row
-      for (id, value) in entries do fresh := fresh.insert id value
-    if steps.isEmpty && r.schedule.isEmpty then
-      let (row, _, used) ← transition decl base first parents[0]! #[(first, ← first.getDecl)] (siblings.erase first) wire
-      retained := retained || used
-      steps := steps.push row
-    let final ← stepSnapshot wire pending.toArray suspended fresh
-    let refs := suspended.map fun (id, p) =>
-      Json.mkObj [("id", toJson id.name.toString), ("position", toJson p)]
-    let value := Json.mkObj [("before", initial), ("final", final), ("steps", Json.arr steps),
-      ("suspended", Json.arr refs), ("after", toJson (ids pending))]
-    let generated ← getEnv
-    return (value, if retained then some generated else none)
+    encodeStep decl base roots parents initial lifted suspended schedule r.schedule.isEmpty goals
 
 end LeanLink.TacticProof

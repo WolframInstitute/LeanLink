@@ -132,6 +132,7 @@ extern lean_object* leanlink_pp_value(uint64_t handle, lean_object* name, uint32
 extern lean_object* leanlink_type_check(uint64_t handle, lean_object* exprWXF);
 extern lean_object* leanlink_open_goal(uint64_t handle, lean_object* name);
 extern lean_object* leanlink_step_goal(uint64_t handle, lean_object* request);
+extern lean_object* leanlink_state_step(uint64_t handle, uint64_t state_id, uint64_t mode);
 extern lean_object* leanlink_apply_tactic(uint64_t stateId, lean_object* tactic);
 extern lean_object* leanlink_open_goal_expr(uint64_t handle, lean_object* exprWXF);
 extern lean_object* leanlink_pp_expr(uint64_t handle, lean_object* exprWXF);
@@ -685,6 +686,20 @@ DLLEXPORT int leanlink_wl_open_goal(
 
     lean_object* io_res = leanlink_open_goal(handle, lean_name);
     return io_bytearray_to_mtensor(libData, io_res, &Res);
+}
+
+/* Read either a live state's ancestry or a single checked transition. */
+DLLEXPORT int leanlink_wl_state_step(
+    WolframLibraryData libData, mint Argc, MArgument* Args, MArgument Res)
+{
+    ensure_thread();
+    int ierr = lazy_lean_init();
+    if (ierr) return ierr;
+    if (libData->AbortQ()) return LIBRARY_FUNCTION_ERROR;
+    uint64_t handle = (uint64_t)MArgument_getInteger(Args[0]);
+    uint64_t id = (uint64_t)MArgument_getInteger(Args[1]);
+    uint64_t mode = (uint64_t)MArgument_getInteger(Args[2]);
+    return io_bytearray_to_mtensor(libData, leanlink_state_step(handle, id, mode), &Res);
 }
 
 /* Run the Lean elaborator on a TypeTheory goal without changing the environment. */

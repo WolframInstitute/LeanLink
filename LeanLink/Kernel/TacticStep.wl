@@ -101,6 +101,27 @@ stepSnapshotType[data_, goal_, id_, entry_, holes_, suspended_] := Block[{target
     closedReplayGoal[reuseReplayGoal[view, rules, 0], Length[goal["Context"]]]
 ]
 
+(* A completed body can acquire extra lambda applications when Refine
+   closes its lifted holes. A sibling may still mention a second, open
+   witness. The kernel's closed comparison cannot reduce that goal.
+   Contract only applications to a bound variable. This removes one
+   lambda each time, never duplicates a term or assigns an open hole. *)
+stepBetaPass[type_] := Block[{redexes, rules},
+    redexes = DeleteDuplicates[Cases[
+        type,
+        WolframInstitute`TypeTheory`PackageScope`application[_WolframInstitute`TypeTheory`PackageScope`lambdaAbstraction, _WolframInstitute`TypeTheory`PackageScope`boundVariable],
+        {0, Infinity}
+    ]];
+    (* The surrounding core heads hold their arguments. Compute each
+       substitution before putting it back under such a head. *)
+    rules = Function[redex, Verbatim[redex] -> WolframInstitute`TypeTheory`PackageScope`instantiateBoundVariable[redex[[1, 3]], redex[[2]]]] /@ redexes;
+    type /. rules
+]
+
+stepBetaForm[type_] := FixedPoint[stepBetaPass, type]
+
+stepGoalEqualQ[seed_, observed_, expected_] := replayEqualQ[seed, observed, expected] || (! FreeQ[observed, _WolframInstitute`TypeTheory`PackageScope`metavariable] && SameQ[stepBetaForm[observed], stepBetaForm[expected]])
+
 (* Read back every goal, including siblings whose types may have changed
    by unification when a witness was assigned. *)
 verifyStepGoals[seed_, proof_, goals_, rows_, order_, suspended_] := Block[{holes = stepHoleNames[goals, order], data = tacticProofData[proof]},
@@ -109,7 +130,7 @@ verifyStepGoals[seed_, proof_, goals_, rows_, order_, suspended_] := Block[{hole
     ];
     MapThread[
         Function[{goal, entry, id},
-            If[ ! replayEqualQ[seed, closedReplayGoal[goal, Length[goal["Context"]]], stepSnapshotType[data, goal, id, entry, holes, suspended]],
+            If[ ! stepGoalEqualQ[seed, closedReplayGoal[goal, Length[goal["Context"]]], stepSnapshotType[data, goal, id, entry, holes, suspended]],
                 bridgeFailure["TacticGoalMismatch", "Goal `1` differs between Lean and TypeTheory.", {entry["id"]}]
             ]
         ]
@@ -121,7 +142,9 @@ verifyStepGoals[seed_, proof_, goals_, rows_, order_, suspended_] := Block[{hole
 (* Compare each partial assignment with the corresponding goal, regardless
    of which goal was first on entry. A permutation is a sequence of Focus
    actions. The native ids never substitute for checked TypeTheory terms. *)
-commitLeanStep[proof_, goals_, text_, handle_, request_, plan_] := Block[{response = stepRequest[handle, request], auxiliary},
+commitLeanStep[proof_, goals_, text_, handle_, request_, plan_] := commitStepResponse[proof, goals, text, handle, request, plan, stepRequest[handle, request]]
+
+commitStepResponse[proof_, goals_, text_, handle_, request_, plan_, response_] := Block[{auxiliary},
     auxiliary = Lookup[response, "auxiliaryEnvironment", None];
     If[ auxiliary === None,
         checkLeanStep[proof, goals, text, handle, request, plan, response]
@@ -606,3 +629,83 @@ issuedScript[key_, script_] := Block[{record, handle, commands = script, found, 
 supportedExportTacticQ[issuedCommand[_String]] := True
 
 leanTacticLine[issuedCommand[source_String], scope_Association] := {source, scope}
+
+(* A live LeanState can be moved to TypeTheory without running the tactics
+   a second time. Check every transition along its own branch of the proof
+   tree. Compare the rendered goals only to identify a stale state. The
+   actual checks use closed telescopes and typed assignments from Lean. *)
+$stateStepFn := With[{fn = Quiet[LibraryFunctionLoad[$ShimLib, "leanlink_wl_state_step", {Integer, Integer, Integer}, {Integer, 1}]]},
+    If[MatchQ[fn, _LibraryFunction], $stateStepFn = fn, $Failed]
+]
+
+stateResponse[handle_, id_, mode_] := Block[{fn = $stateStepFn, result},
+    If[! liveEnvironmentQ[handle] || ! IntegerQ[id] || id <= 0, bridgeFailure["NoHandle", "Supply a live Lean proof state.", {}]];
+    If[! MatchQ[fn, _LibraryFunction], bridgeFailure["TacticStepUnavailable", "The installed LeanLink library does not support proof state transfer.", {}]];
+    result = Quiet[decodeWXF[fn[handle, id, mode]]];
+    If[ ! AssociationQ[result] || ! TrueQ[result["ok"]] || ! AssociationQ[result["value"]],
+        bridgeFailure["LeanStateTransfer", "Lean could not read the recorded proof state. `1`", {If[AssociationQ[result], result["error"], "Invalid response from the Lean kernel."]}]
+    ];
+    result["value"]
+]
+
+storedStatePath[state : LeanState[data_Association]] := Block[{handle = Lookup[data, "_Handle", None], info, commands},
+    info = stateResponse[handle, state["StateId"], 0];
+    commands = LeanTactic /@ (#["source"]& /@ info["path"]);
+    If[ state["Theorem"] =!= info["name"]
+    || state["GoalCount"] =!= Length[info["goals"]]
+    || state["Goals"] =!= (LeanGoal /@ info["goals"])
+    || state["Tactics"] =!= commands
+    || (state["Complete"] && state["Axioms"] =!= info["axioms"]),
+        bridgeFailure["LeanStateMismatch", "The theorem, goals or commands differ from the live proof state.", {}]
+    ];
+    Append[info, "Handle" -> handle]
+]
+
+initialStateProof[path_, base_] := With[{opened = statementGoals[path["Handle"], {path["name"]}, base]},
+    If[FailureQ[opened], Throw[opened, $bridgeTag]];
+    opened[path["name"]]
+]
+
+(* A function witness can still be in use after a tactic has replaced
+   its body with several subgoals. Match it by the original Lean id in
+   the Refine label, even when it no longer has a visible position. *)
+savedStepHoles[data_] := Block[{ids = stepDelayedIds[data], labels, keys},
+    If[ids === {}, Return[<||>, Block]];
+    labels = Lookup[data["Metavariables"][data["DelayedHoles"][#]["Goal"]], "Label", None]& /@ ids;
+    If[! AllTrue[labels, StringQ[#] && StringMatchQ[#, "LeanLink." ~~ DigitCharacter.. ~~ "." ~~ __]&], bridgeFailure["TacticDependency", "A lifted witness has no recorded Lean id.", {}]];
+    keys = StringReplace[labels, StartOfString ~~ "LeanLink." ~~ DigitCharacter.. ~~ "." -> ""];
+    If[! DuplicateFreeQ[keys], bridgeFailure["TacticDependency", "A lifted witness has more than one assignment.", {}]];
+    AssociationThread[keys, ids]
+]
+
+transferStateStep[proof_, entry_, path_] := Block[{handle = path["Handle"], text = entry["source"], data = tacticProofData[proof], request = KeyTake[path, "levels"], goals = proof["CoreGoals"], transferred, $goalAliases = <||>},
+    If[! MatchQ[goals, {_Association, ___}], bridgeFailure["TacticGoalCount", "The saved proof continues past its last open goal.", {}]];
+    transferred = commitStepResponse[proof, goals, text, handle, request, <|"Holes" -> savedStepHoles[data]|>, stateResponse[handle, entry["id"], 1]];
+    rememberStepEnvironment[data["Environment"], transferred["Environment"]];
+    rememberStep[transferred, text, LeanEnvironment[<|"_Handle" -> handle|>], Length[data["Tactics"]]]
+]
+
+LeanToTypeTheory[state_LeanState, OptionsPattern[{"Environment" -> Automatic}]] := catchBridgeFailure @ Block[{path = storedStatePath[state], initial, proof, cases},
+    initial = initialStateProof[path, OptionValue["Environment"]];
+    If[path["path"] === {}, Return[initial, Block]];
+    If[ ! MemberQ[initial["Properties"], "CoreGoals"],
+        bridgeFailure["RefineUnavailable", "Transferring live steps requires TypeTheory with Refine and CoreGoals. For a completed proof use LeanTacticReplay[state].", {}]
+    ];
+    proof = Fold[transferStateStep[#1, #2, path]&, initial, path["path"]];
+    cases = Replace[#["Case"]& /@ proof["CoreGoals"], HoldComplete[tag_String] :> tag, {1}];
+    If[Length[proof["Goals"]] =!= state["GoalCount"] || cases =!= (#["Case"]& /@ state["Goals"]), bridgeFailure["TacticGoalMismatch", "The checked case order differs from Lean's proof state.", {}]];
+    proof
+]
+
+LeanTacticsToTypeTheory[state_LeanState, opts : OptionsPattern[{"Environment" -> Automatic}]] := Replace[LeanToTypeTheory[state, opts], result_TypeTheoryProof :> result["Tactics"]]
+
+(* Unlike the transfer above, replay explicitly asks Lean to elaborate
+   the complete script under a new name. The original answer and every
+   declaration that uses it are excluded from the checked dependencies. *)
+LeanTacticReplay[state_LeanState, OptionsPattern[{"Name" -> "TypeTheory.LeanLinkGoal", "Environment" -> Automatic, Method -> Automatic}]] := catchBridgeFailure @
+    Block[{path = storedStatePath[state], proof, lean},
+        If[! state["Complete"], bridgeFailure["ProofIncomplete", "Close the remaining goals or use LeanToTypeTheory[state] to continue the proof.", {}]];
+        proof = initialStateProof[path, OptionValue["Environment"]];
+        lean = LeanEnvironment[<|"_Handle" -> path["Handle"]|>];
+        LeanTacticReplay[proof, LeanTactic[state["Tactics"]], "Name" -> OptionValue["Name"], "LeanEnvironment" -> lean, Method -> OptionValue[Method]]
+    ]

@@ -121,6 +121,12 @@ def initLeanLink : IO UInt32 := do
     Keep the root and its type so an empty goal list alone cannot certify it. -/
 structure ProofState where
   handle : UInt64
+  theoremName : Name
+  -- The path is persistent. Different tactics can be tried on the same
+  -- original state, and releasing its environment drops the whole tree.
+  parent : UInt64 := 0
+  command : String := ""
+  axioms : Array Name := #[]
   root : MVarId
   type : Expr
   levels : List Name
@@ -134,6 +140,11 @@ private initialize proofStore : IO.Ref (Std.HashMap UInt64 ProofState) ← IO.mk
 
 /-- Counter for proof state IDs. -/
 private initialize nextProofId : IO.Ref UInt64 ← IO.mkRef 1
+
+def storedProofState? (handle id : UInt64) : IO (Option ProofState) := do
+  let some ps := (← proofStore.get)[id]? | return none
+  if ps.handle != handle then return none
+  return some ps
 
 -- Imports requested without extensions keep the small MetaM interpreter.
 -- Do not load or run an imported tactic extension behind the caller's back.
@@ -931,7 +942,7 @@ def openGoalExport (handle : UInt64) (constName : @& String) : IO ByteArray := d
     let proofId ← nextProofId.get
     nextProofId.set (proofId + 1)
     let ps : ProofState := {
-      handle, root := goalId, type := ci.type, levels := ci.levelParams
+      handle, theoremName := name, root := goalId, type := ci.type, levels := ci.levelParams
       env := env
       metaState := mstate
       coreState := coreState'
@@ -1119,7 +1130,8 @@ private def runStateStep (ps : ProofState) (stateId : UInt64) (text : String) : 
       let errors := coreState.messages.toList.filter (·.severity == .error)
       return stepError ("\n".intercalate (← errors.mapM (·.data.toString)))
     let newId ← nextProofId.get
-    let nextState := { ps with env := coreState.env, metaState, coreState, goals }
+    let nextState := { ps with
+      parent := stateId, command := text, axioms, env := coreState.env, metaState, coreState, goals }
     let goalWXFs ← goals.toArray.mapM (goalToWXF coreState.env metaState)
     nextProofId.set (newId + 1)
     proofStore.modify (·.insert newId nextState)

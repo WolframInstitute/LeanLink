@@ -78,7 +78,7 @@ LeanFreeEnvironment::usage = "LeanFreeEnvironment[environment] or LeanFreeEnviro
 
 (* Interactive proof objects *)
 
-LeanState::usage = "LeanState[term] opens a proof goal. Use \"Goals\" and \"GoalCount\" for remaining goals, \"Tactics\" for successful commands, and \"Axioms\" for the assumptions of a completed native proof."
+LeanState::usage = "LeanState[term] opens a proof goal. Use \"Theorem\" for the original name, \"Goals\" and \"GoalCount\" for remaining goals, \"Tactics\" for successful commands, and \"Axioms\" for the assumptions of a completed native proof."
 
 LeanTactic::usage = "LeanTactic[tacStr] represents a tactic. Apply via LeanTactic[tac][state] \[Rule] new LeanState.\nLeanTactic[tac][proof] runs the Lean tactic on the current TypeTheoryProof goal. TypeTheory checks the assignment and returns the new proof state."
 
@@ -3386,7 +3386,7 @@ LeanState[term_LeanTerm] := Block[{data = term[[1]], handle, name, result, state
         (* Native path: use Lean runtime *)
         result = Quiet[decodeWXF[$openGoalFn[handle, name]]];
         If[! AssociationQ[result], Return[$Failed]];
-        state = LeanState[<|"stateId" -> result["stateId"], "goals" -> (LeanGoal /@ result["goals"]), "goalCount" -> result["goalCount"], "_Handle" -> handle, "Tactics" -> {}|>];
+        state = LeanState[<|"stateId" -> result["stateId"], "goals" -> (LeanGoal /@ result["goals"]), "goalCount" -> result["goalCount"], "_Handle" -> handle, "Theorem" -> name, "Tactics" -> {}|>];
         (* Auto-apply existing tactic if term has one *)
         tactic = Lookup[data, "_Tactic", None];
         If[MatchQ[tactic, _LeanTactic], state = tactic[state]];
@@ -3641,6 +3641,7 @@ applyTacticStr[tac_String, state_LeanState, head_ : LeanTactic] := Block[{data =
                 "goals" -> (LeanGoal /@ result["goals"]),
                 "goalCount" -> result["goalCount"],
                 "_Handle" -> handle,
+                "Theorem" -> Lookup[data, "Theorem", None],
                 "Tactics" -> Append[Lookup[data, "Tactics", {}], LeanTactic[tac]],
                 "Axioms" -> If[result["goalCount"] === 0, Lookup[result, "axioms", Missing["NotChecked"]], Missing["OpenGoals"]]
             |>
