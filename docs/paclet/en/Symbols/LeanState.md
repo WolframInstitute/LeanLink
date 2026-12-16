@@ -5,7 +5,7 @@ Context: Wolfram`LeanLink`
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/ref/LeanState
 Keywords: [Lean, proof, state, goal, tactic, interactive]
-SeeAlso: [LeanTactic, LeanGoal, LeanTerm, LeanEnvironment]
+SeeAlso: [LeanTactic, LeanGoal, LeanTerm, LeanEnvironment, LeanToTypeTheory, LeanTacticReplay, LeanFreeEnvironment]
 RelatedGuides: [LeanLink]
 ---
 
@@ -17,9 +17,11 @@ RelatedGuides: [LeanLink]
 
 ## Details & Options
 
-- A [LeanState]() renders as a summary box and exposes properties: `"Goals"` (a list of [LeanGoal]()s), `"GoalCount"`, and `"Complete"` (whether no goals remain).
-- Advance the state by applying a [LeanTactic](): <code>[LeanTactic]()[*tac*][*state*]</code> returns the new [LeanState](). A proof is finished when `"Complete"` is `True`.
-- Opening a state from a fully-proved theorem still presents the statement as a goal to re-derive interactively; tactics operate on the goal stack the same way Lean's tactic mode does.
+- Use `"Goals"` to inspect the open [LeanGoal]() objects and `"GoalCount"` to count them. When Lean checks the finished proof, `"Complete"` is `True` and `"Axioms"` gives the names of its assumptions.
+- Applying a [LeanTactic]() gives a new [LeanState](). The earlier state remains available to try a different proof.
+- The `"Theorem"` property gives the original declaration name. The `"Tactics"` property gives the successful commands in order.
+- [LeanTacticReplay]()[*state*] checks the commands of a completed state as a new proof of its statement. With a version of TypeTheory supporting `"Refine"` and `"CoreGoals"`, [LeanToTypeTheory]()[*state*] can also carry an unfinished proof into TypeTheory. Keep the environment open until the transfer finishes.
+- Opening a theorem starts with its statement as the goal. The original theorem is still visible to tactics in its Lean environment. To check how that theorem was proved, use [LeanTacticReplay]() on its name.
 
 ## Basic Examples
 
@@ -84,12 +86,22 @@ s0 = LeanState[env["id_proof"]]
 Drive the proof to completion with a sequence of tactics:
 
 ```wl
-LeanTactic[{"intro P", "intro h", "exact h"}][s0]["Complete"]
+finished = LeanTactic[{"intro P", "intro h", "exact h"}][s0];
+{finished["Complete"], finished["Axioms"]}
+```
+
+<!-- => {True, {}} -->
+
+Recover the exact commands and apply them to the initial state again.
+
+```wl
+commands = finished["Tactics"];
+LeanTactic[commands][s0]["Complete"]
 ```
 
 <!-- => True -->
 
-The two-argument form opens a constant straight from an environment:
+The two-argument form also opens a constant directly from an environment.
 
 ```wl
 LeanState[env, "modus_ponens"]["GoalCount"]
@@ -99,4 +111,4 @@ LeanState[env, "modus_ponens"]["GoalCount"]
 
 ## Possible Issues
 
-A native proof state holds a handle into the Lean runtime; it is valid for the life of the kernel session. Re-import the environment and reopen the state in a fresh session rather than reusing a state captured from a previous one.
+[LeanFreeEnvironment]() releases the proof states associated with that environment. In a new kernel, import the environment again, open a fresh state and reapply the saved commands.

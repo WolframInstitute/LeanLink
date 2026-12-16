@@ -1,7 +1,7 @@
 ---
 Template: TechNote
 Name: ArithmeticPatterns
-Title: Exact Arithmetic Patterns
+Title: 4. Exact Arithmetic Patterns
 Context: Wolfram`LeanLink`
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/tutorial/ArithmeticPatterns

@@ -7,7 +7,7 @@ Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/guide/LeanLink
 Description: Native bridge to the Lean 4 theorem prover - import Mathlib, inspect proof terms, run tactics, transpile ProofObjects, and compile Lean to native code.
 Keywords: [Lean, Lean 4, theorem prover, proof, theorem, tactic, term, Mathlib, dependent types, type theory, LibraryLink, ProofObject, interactive proof]
-RelatedTutorials: [LeanLinkIntro, ComputingWithMathlib, ExploringMathlib, ArithmeticPatterns, PartialComputations, ValuesAndProofs, ImportGraph, CheckingMathlib]
+RelatedTutorials: [LeanLinkIntro, ComputingWithMathlib, ExploringMathlib, ArithmeticPatterns, PartialComputations, ValuesAndProofs, ImportGraph, CheckingMathlib, TacticProofs]
 Links: ["[Lean 4 (lean-lang.org)](https://lean-lang.org/)", "[Mathlib4 (GitHub)](https://github.com/leanprover-community/mathlib4)"]
 ---
 
@@ -75,10 +75,10 @@ Links: ["[Lean 4 (lean-lang.org)](https://lean-lang.org/)", "[Mathlib4 (GitHub)]
 
 ### Interactive proofs
 
-- [LeanTacticTrace]() record a module’s tactic elaboration, source spans and goal states
+- [LeanTacticTrace]() inspect saved tactics or record the steps and goals of a Lean module
 - [LeanVerify]() check a theorem's module in the kernel and audit its axiom dependencies
 - [LeanState]() open a theorem as a proof goal; holds `"Goals"`, `"Complete"`, `"GoalCount"`
-- [LeanTactic]() a tactic, applied as <code>[LeanTactic]()[*tac*][*state*]</code>
+- [LeanTactic]() run an individual Lean tactic on a [LeanState]() or a TypeTheory proof
 - [LeanGoal]() a single goal, with `"Target"` and `"Context"`
 
 ### Transpiling Wolfram proofs
@@ -88,7 +88,8 @@ Links: ["[Lean 4 (lean-lang.org)](https://lean-lang.org/)", "[Mathlib4 (GitHub)]
 ### The TypeTheory proof engine
 
 - [LeanToTypeTheory]() import Lean constants into the Wolfram Language proof engine [TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory), whose own kernel checks them again
-- [LeanTacticsToTypeTheory]() read a Lean `by` proof and replay its tactics against a TypeTheory goal
+- [LeanTacticReplay]() check Lean tactic steps or the equations of a [ProofObject]() in TypeTheory and trace each step back to its source
+- [LeanTacticsToTypeTheory]() obtain the TypeTheory tactics of a checked proof or translate a short script against a goal
 - [TypeTheoryToLean]() write explicit proof terms or use `"ProofStyle" -> "Tactics"` to generate and check a Lean `by` proof
 - [$LeanNotation]() whether terms imported from Lean are displayed in Wolfram Language notation
 

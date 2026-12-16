@@ -6,8 +6,9 @@ ContextPath: [WolframInstitute`TypeTheory`]
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/ref/TypeTheoryToLean
 Keywords: [Lean, TypeTheory, export, tactics, induction, source, kernel, proof checking, axioms, classical logic, Calculus of Inductive Constructions]
-SeeAlso: [LeanTacticsToTypeTheory, LeanToTypeTheory, LeanImportString, LeanExportString, LeanEnvironment]
+SeeAlso: [LeanTacticReplay, LeanTacticsToTypeTheory, LeanToTypeTheory, LeanImportString, LeanExportString, LeanEnvironment]
 RelatedGuides: [LeanLink]
+RelatedTutorials: [TacticProofs]
 ---
 
 ## Usage
@@ -17,6 +18,8 @@ RelatedGuides: [LeanLink]
 <code>[TypeTheoryToLean]()[*env*, {*name1*, *name2*, ...}]</code> gives the source for several constants.
 
 <code>[TypeTheoryToLean]()[*env*, *name*, "ProofStyle" -> "Tactics"]</code> writes the recorded tactics of a theorem as a Lean `by` proof and checks it in Lean.
+
+<code>[TypeTheoryToLean]()[*env*, *object*]</code> rechecks the equations of the original [ProofObject]() against the tactics saved by [LeanTacticReplay]() and gives the Lean source.
 
 ## Details & Options
 
@@ -29,8 +32,11 @@ RelatedGuides: [LeanLink]
 - Compiling the source with [LeanImportString]() has Lean's kernel check every declaration, independently of TypeTheory's.
 - Lean's kernel follows the calculus of inductive constructions, the rules of TypeTheory's prelude. An environment whose rules have no Prop, such as TypeTheory's HoTT environment, or that has rewrite rules other than the quotient rules [LeanToTypeTheory]() adds, which are Lean's own, gives `Failure["UnsupportedRules", ...]`.
 - With `"ProofStyle" -> "Tactics"`, each requested theorem must have a recorded proof. Dependencies without recorded tactics can use their proof terms. [LeanTacticsToTypeTheory]() translates a supported Lean proof in the other direction.
-- Supported steps are `"Introduce"`, `"Assumption"`, `"Reflexivity"`, `"Apply"`, `"Exact"` and one `"Induction"` on a natural number. Introduce the predecessor and induction hypothesis together at the start of the successor case.
+- For a proof authored in TypeTheory, LeanLink reruns the recorded tactics with the theorem absent. LeanLink follows goal identifiers through nested cases, local proofs and separate inductions. A constructor's fields and induction hypotheses become names on its `case` line. For more general scripts, LeanLink writes local proofs for the individual goal assignments, each labelled with its TypeTheory step.
+- For a proof built by applying [LeanTactic]() to a TypeTheory goal, keep the commands if you want to reissue the exact script later. In a fresh kernel LeanLink can write checked local proofs from the recorded goal assignments. For `native_decide` and `decide +native` it also checks that the new computation assumptions have the saved types. A `bv_decide` step assumes the check of a solver certificate, which only the original command gives again. Without that command the export gives `Failure["LeanTacticCertificate", ...]`. It never executes a tactic string from a saved proof.
+- For a proof imported by [LeanTacticReplay](), the result preserves the original Lean script, including the module prefix that supplies its imports, variables and notation. Give the original live Lean environment with `"LeanEnvironment"` after opening a saved TypeTheory environment. LeanLink repeats the replay and compares the recorded tactics and declarations before compiling the result. Select theorems from the same source module and replay method together.
 - LeanLink replays the tactics in TypeTheory and compiles the result in Lean. It checks every generated theorem for `sorryAx` and asks Lean's kernel to replay the declaring module. A missing script, unsupported tactic or rejected proof gives a [Failure]().
+- Before a tactic export is returned, Lean checks the generated theorem at its original universe parameters against a second, fully explicit rendering of the TypeTheory proposition. The Lean proof may use only the assumptions of the TypeTheory proof, including those reached through an earlier theorem. A proof of another proposition under the right name, or one that adds an axiom, gives `Failure["LeanTacticExportCheck", ...]`, although Lean alone accepts both.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -104,6 +110,27 @@ StringContainsQ[TypeTheoryToLean[proved, ZeroLeftIdentity], "@Nat.rec"]
 <!-- => True -->
 
 ## Scope
+
+A proof by cases can introduce the same name in two branches. Here each outer branch introduces a conjunction called `a`. Its two components occur in opposite orders.
+
+```wl
+splitProof = TypeTheoryProof[
+    ForAll[{Typed[p, TypeUniverse[0]], Typed[q, TypeUniverse[0]]},
+        Implies[Or[And[p, q], And[q, p]], And[p, q]]],
+    TypeTheoryEnvironment["Prelude"],
+    {"Introduce"[p, q, h], "Cases"[h],
+     "Introduce"[a], "Cases"[a], "Introduce"[hp, hq],
+     "Constructor", "Exact"[hp], "Exact"[hq],
+     "Introduce"[a], "Cases"[a], "Introduce"[hq, hp],
+     "Constructor", "Exact"[hp], "Exact"[hq]}];
+splitEnv = TypeTheoryEnvironment[{TypeTheoryTheorem[NestedCases, splitProof]}];
+splitSource = TypeTheoryToLean[splitEnv, NestedCases, "ProofStyle" -> "Tactics"];
+Last[StringSplit[splitSource, " := by\n"]]
+```
+
+<!-- => "  intro p q h\n  cases h\n  case inl a =>\n    cases a\n    case intro hp hq =>\n      constructor\n      exact hp\n      exact hq\n  case inr a =>\n    cases a\n    case intro hq hp =>\n      constructor\n      exact hp\n      exact hq\n" -->
+
+---
 
 A Lean theorem, compiled from source:
 

@@ -1,7 +1,7 @@
 ---
 Template: TechNote
 Name: ImportGraph
-Title: An Import Graph for Mathlib
+Title: 7. An Import Graph for Mathlib
 Context: Wolfram`LeanLink`
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/tutorial/ImportGraph

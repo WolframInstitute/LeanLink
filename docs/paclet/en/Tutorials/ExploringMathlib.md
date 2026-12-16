@@ -1,7 +1,7 @@
 ---
 Template: TechNote
 Name: ExploringMathlib
-Title: Exploring Mathlib with LeanLink
+Title: 3. Exploring Mathlib with LeanLink
 Context: Wolfram`LeanLink`
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/tutorial/ExploringMathlib

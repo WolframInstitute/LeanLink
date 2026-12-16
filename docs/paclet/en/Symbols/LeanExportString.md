@@ -28,30 +28,15 @@ A proof found by [FindEquationalProof](), transpiled to Lean:
 leanEnv = ProofToLean[FindEquationalProof[a == c, {a == b, b == c}]]
 ```
 
-<!-- => LeanEnvironment summary box: 5 constants -->
+<!-- => LeanEnvironment summary box: 2 constants -->
 
-Export a transpiled proof - the cleanest round-trip, since [ProofToLean]() emits real tactic bodies:
+Inspect the two generated proofs. Both use the same three parameters and take the equations as hypotheses.
 
 ```wl
 LeanExportString[leanEnv]
 ```
 
-<!-- =>
-axiom U : Type
-
-axiom Ax1 : ∀ (b : U) (a : U), b = a
-axiom Ax2 : ∀ (b : U) (c : U), b = c
-axiom Hyp1 : ∀ (a : U) (c : U), a = c
-theorem SL1 : ∀ (a : U) (c : U), a = c := by
-  intro a c
-  have h := Ax2 a c
-  conv at h => lhs; simp only [Ax1]
-  exact h
-
-theorem FinalGoal : ∀ (a : U) (c : U), a = c := by
-  intro a c
-  exact SL1 a c
--->
+<!-- => Lean source with U, SL1 and FinalGoal. The equations Ax1 and Ax2 are hypotheses of each theorem. -->
 
 ## Scope
 

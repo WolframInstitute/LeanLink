@@ -2,11 +2,13 @@
 Template: Symbol
 Name: LeanTactic
 Context: Wolfram`LeanLink`
+ContextPath: [WolframInstitute`TypeTheory`]
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/ref/LeanTactic
 Keywords: [Lean, tactic, proof, state, intro, exact, apply]
-SeeAlso: [LeanState, LeanGoal, LeanConst]
+SeeAlso: [LeanState, LeanGoal, LeanConst, LeanTacticReplay, LeanTacticsToTypeTheory, TypeTheoryToLean]
 RelatedGuides: [LeanLink]
+RelatedTutorials: [TacticProofs]
 ---
 
 ## Usage
@@ -17,14 +19,20 @@ RelatedGuides: [LeanLink]
 
 <code>[LeanTactic]()[{*tac1*, *tac2*, ...}]</code> is a tactic sequence.
 
-A tactic is applied to a [LeanState]() by function application: <code>[LeanTactic]()[*tac*][*state*]</code> returns the new [LeanState]().
+<code>[LeanTactic]()[*tac*][*state*]</code> applies a tactic to a [LeanState]() and gives the new [LeanState]().
+
+<code>[LeanTactic]()[*tac*][*proof*]</code> runs a Lean tactic on the open goals of a `TypeTheoryProof` and gives the new proof after TypeTheory checks the step.
 
 ## Details & Options
 
-- A tactic runs directly in Lean's meta-programming monad, without Lean's tactic parser, which an environment loaded from compiled modules lacks. These tactics work: `intro` with or without names, `intros`, `exact` with a constant or hypothesis applied to others (`exact hPQ hP`), `apply` with a constant or hypothesis, `assumption`, `rfl`, `constructor` and `trivial`. Any other tactic, and terms beyond names applied to names, such as `h.1` or `⟨a, b⟩`, give [$Failed]() with a `LeanTactic::err` message.
+- For a `TypeTheoryProof`, Lean's parser and elaborator run the tactic. TypeTheory checks each assignment, including the types of its open goals. A tactic that leaves an invalid assignment or uses `sorry` gives a [Failure](). Only run tactics and load environments you trust.
+- Interactive TypeTheory steps require a version of WolframInstitute/TypeTheory with `"CoreGoals"`, `"Refine"`, `"Focus"` and `"Clear"`. Use [LeanTacticReplay]() with a complete `by` block if your version lacks these features.
+- <code>[LeanTactic]()[*tac*][*proof*, "LeanEnvironment" -> *env*]</code> uses tactic extensions from a live [LeanEnvironment](). Use `"Include" -> {name1, name2, …}` to include additional TypeTheory declarations.
+- On a [LeanState](), Lean elaborates the tactic using the extensions loaded in the environment. This includes tactics defined by the project. A rejected step gives [$Failed]() and a `LeanTactic::err` message. The `"Tactics"` property of the resulting state records the commands that succeeded.
+- When importing with `"LoadExtensions" -> False`, only the basic operations `intro`, `intros`, `exact`, `apply`, `assumption`, `rfl`, `constructor` and `trivial` are available. In that mode `exact` accepts a name or an application of names such as `exact hPQ hP`.
 - The string form writes the tactic as in Lean. The structured form names a tactic and supplies its arguments as Wolfram values: <code>[LeanTactic]()["intro", {"P", "h"}]</code>, <code>[LeanTactic]()["exact", [LeanConst]()["h"]]</code>.
-- A list groups tactics into a sequence applied left to right, equivalent to applying each in turn.
-- Application is a pure transformation of proof states: each step returns a new [LeanState]() rather than mutating the old one.
+- A list applies tactics from left to right and stops at the first failure. On a `TypeTheoryProof` the list can mix Lean strings, [LeanTactic]() expressions and `TypeTheoryTactic` expressions.
+- Each step returns a new state. The original state remains available to try a different proof.
 
 ## Basic Examples
 
@@ -133,3 +141,31 @@ LeanTactic["exact", LeanConst["h"]][LeanTactic["intro", {"h"}][LeanTactic["intro
 ```
 
 <!-- => No goals -->
+
+---
+
+A Lean tactic and a TypeTheory tactic can contribute to the same proof. Start with a goal about natural numbers.
+
+```wl
+goal = TypeTheoryProof[ForAll[{Typed[n, NonNegativeIntegers]}, 0 + n == n],
+    TypeTheoryEnvironment["Prelude"]];
+interactive = MemberQ[goal["Properties"], "CoreGoals"];
+```
+
+Introduce `n` in TypeTheory and simplify in Lean. On an earlier version of TypeTheory, check both steps as one Lean script.
+
+```wl
+proof = If[interactive,
+    LeanTactic[{TypeTheoryTactic["Introduce", n], "simp"}][goal],
+    LeanTacticReplay[goal, "by intro n; simp"]["Proof"]]
+```
+
+<!-- => Proof complete -->
+
+The original goal is still open, and the new proof has no open goals.
+
+```wl
+Length /@ {goal["Goals"], proof["Goals"]}
+```
+
+<!-- => {1, 0} -->

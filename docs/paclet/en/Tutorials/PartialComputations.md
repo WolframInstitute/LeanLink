@@ -1,7 +1,7 @@
 ---
 Template: TechNote
 Name: PartialComputations
-Title: Observing Partial Computations
+Title: 5. Observing Partial Computations
 Context: Wolfram`LeanLink`
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/tutorial/PartialComputations

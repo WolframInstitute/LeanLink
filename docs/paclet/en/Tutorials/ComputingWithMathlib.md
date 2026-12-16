@@ -1,7 +1,7 @@
 ---
 Template: TechNote
 Name: ComputingWithMathlib
-Title: Computing with Mathlib
+Title: 2. Computing with Mathlib
 Context: Wolfram`LeanLink`
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/tutorial/ComputingWithMathlib

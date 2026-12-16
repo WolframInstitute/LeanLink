@@ -1,14 +1,14 @@
 ---
 Template: TechNote
 Name: CheckingMathlib
-Title: Checking Mathlib with TypeTheory
+Title: 8. Checking Mathlib with TypeTheory
 Context: Wolfram`LeanLink`
 ContextPath: [WolframInstitute`TypeTheory`]
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/tutorial/CheckingMathlib
 Keywords: [Lean, Mathlib, TypeTheory, kernel, proof checking, independent checking, Init.Prelude, quotient]
 RelatedGuides: [LeanLink]
-RelatedTutorials: [ExploringMathlib, LeanLinkIntro, ImportGraph]
+RelatedTutorials: [ExploringMathlib, LeanLinkIntro, ImportGraph, TacticProofs]
 ---
 
 LeanLink loads a module of [Mathlib](https://github.com/leanprover-community/mathlib4) straight from a built checkout, and [LeanToTypeTheory]() imports its constants, each with every constant it depends on, into an environment of [WolframInstitute/TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory), a proof engine written in the Wolfram Language. TypeTheory's kernel checks every declaration again, independently of Lean's. This tutorial checks a whole module of Mathlib, `Mathlib.Basic.Nonempty`, and shows what TypeTheory does not check yet.
@@ -106,13 +106,13 @@ TypeTheoryCheck[TypeTheoryTerm["Nonempty.forall", checked]]
 
 ## Checking It Again
 
-The environment can be checked again from scratch: [TypeTheoryCheck](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory#ref/TypeTheoryCheck) replays every declaration on an empty environment and compares what it gets with what is stored:
+To check the environment again from scratch, [TypeTheoryCheck](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory#ref/TypeTheoryCheck) replays every declaration and compares it with the stored declaration. A [Success]() reports the number of constants that passed:
 
 ```wl
-TypeTheoryCheck[checked]
+Replace[TypeTheoryCheck[checked], report_Success :> StringTemplate["All `1` constants passed the replay."][report["Constants"]]]
 ```
 
-<!-- => Success["EnvironmentChecked", ...] -->
+<!-- => "All 155 constants passed the replay." -->
 
 ## Quotients
 

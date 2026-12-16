@@ -15,9 +15,9 @@ RelatedGuides: [LeanLink]
 
 ## Details & Options
 
-- A [LeanGoal]() renders as a summary box and exposes `"Target"` (the proposition to prove, as Lean source) and `"Context"` (the local hypotheses).
-- After an `intro`-style tactic moves a binder into the context, the introduced hypotheses appear in `"Context"`; the `"Target"` shrinks to what remains to be shown.
-- You do not usually build a [LeanGoal]() directly - read it off a [LeanState]().
+- Use `"Target"` to inspect what remains to be proved and `"Context"` to see the local hypotheses. For example, `intro` moves a binder into that context.
+- The `"Case"` property gives Lean's tag for a goal, or [None]() for an untagged goal. A `case` tactic can select a branch by its tag even when another branch comes first.
+- Read the current goals from the `"Goals"` property of a [LeanState]().
 
 ## Basic Examples
 

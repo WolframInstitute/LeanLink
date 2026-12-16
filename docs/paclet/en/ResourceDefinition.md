@@ -25,12 +25,17 @@ Links: ["[Lean 4 (lean-lang.org)](https://lean-lang.org/)", "[leanprover/lean4 (
 - Every Lean expression is a symbolic tree built from a small set of CIC heads - [LeanConst](), [LeanApp](), [LeanForall](), [LeanLam](), [LeanBVar](), [LeanSort](), [LeanLitNat](), ... - each carrying box formatting so it displays in Lean-source notation.
 - A [LeanTerm]() exposes `"Type"` / `"Term"` (expression trees), `"TypeForm"` / `"TermForm"` (pretty-printed source), `"Parameters"` (the unfolded binder chain), and `"ExprGraph"` / `"CallGraph"` (native [Graph]() visualizations).
 - [LeanState]() and [LeanTactic]() drive **interactive tactic proofs** step by step; [ProofToLean]() transpiles a Wolfram [ProofObject]() into a checkable [LeanEnvironment](); [LeanCompile]() and [LeanToFunction]() lower a Lean definition to a [FunctionCompile]() function.
+- [LeanTacticReplay]() checks the typed steps of a Lean tactic proof or the derived equations of a [ProofObject]() in TypeTheory. The result links assignments to the tactics that produced them and equations to the inferences in the original proof. Lean also creates intermediate goals that have no separate command in the source.
 - [LeanToTypeTheory]() imports a Lean constant, with everything it depends on, into the Wolfram Language proof engine [TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory), whose own kernel checks it again; [TypeTheoryToLean]() writes a TypeTheory proof as Lean source for Lean's kernel. The bridge loads the paclet `WolframInstitute/TypeTheory` on first use.
 - The serialization backend is a compact binary (WXF) format, so goal states and expression trees cross the boundary without a parsing pass.
 
 ## Usage
 
-The entry points are [LeanImport]() and [LeanImportString]() (load an environment) and [LeanExport]() / [LeanExportString]() (write Lean source back). [LeanTerm]() and [LeanEnvironment]() are the two computable wrappers; the `Parse*`-style CIC heads - [LeanConst](), [LeanApp](), [LeanForall](), [LeanLam](), [LeanLet](), [LeanBVar](), [LeanFVar](), [LeanSort](), [LeanLitNat](), [LeanLitStr](), [LeanProj]() - build expressions, with universe levels [LeanLevelZero](), [LeanLevelSucc](), [LeanLevelMax](). [LeanState](), [LeanTactic](), and [LeanGoal]() run interactive proofs; [ProofToLean]() transpiles a [ProofObject](); [LeanToTypeTheory]() and [TypeTheoryToLean]() exchange declarations with the TypeTheory proof engine; [LeanCompile](), [LeanToFunction]() compile to native code; [LeanExprGraph](), [LeanCallGraph](), [LeanListTheorems]() query a project out of process.
+Load modules with [LeanImport]() or give [LeanImportString]() a Lean source string. Look up a declaration in the resulting [LeanEnvironment]() to inspect its type, expression, source and axioms as properties of a [LeanTerm](). [LeanExport]() and [LeanExportString]() write Lean source.
+
+Start an interactive proof with [LeanState]() and apply a [LeanTactic](). [LeanGoal]() shows the remaining hypotheses and targets. [LeanTacticReplay]() checks the typed steps of a complete proof in TypeTheory. To try your own proof of a library theorem, use [LeanToTypeTheory]() with <code>"ProofStyle" -> "Goal"</code>. Use [TypeTheoryToLean]() with <code>"ProofStyle" -> "Tactics"</code> to check recorded tactics in Lean.
+
+Build Lean expressions with [LeanConst](), [LeanApp](), [LeanForall](), [LeanLam](), [LeanLet](), [LeanBVar](), [LeanFVar](), [LeanSort](), [LeanLitNat](), [LeanLitStr]() and [LeanProj](). Use [LeanLevelZero](), [LeanLevelSucc]() and [LeanLevelMax]() to specify universe levels. [LeanCompile]() and [LeanToFunction]() compile definitions to native code. [LeanExprGraph](), [LeanCallGraph]() and [LeanListTheorems]() query a project.
 
 ## Basic Examples
 
@@ -220,20 +225,21 @@ Transpile a Wolfram [ProofObject]() into a checkable Lean environment:
 leanEnv = ProofToLean[FindEquationalProof[a == c, {a == b, b == c}]]
 ```
 
-<!-- => LeanEnvironment summary box: 5 constants -->
+<!-- => LeanEnvironment summary box: 2 constants -->
 
-The generated constants - premises, derived step, and goal:
+The two declarations prove the substitution lemma and the final goal.
 
 ```wl
 Keys[leanEnv]
 ```
 
-<!-- => {"Ax1", "Ax2", "Hyp1", "SL1", "FinalGoal"} -->
+<!-- => {"SL1", "FinalGoal"} -->
 
-Opening the final goal confirms the transpiled proof:
+Compile the generated module and ask Lean's kernel to check the proofs.
 
 ```wl
-LeanState[leanEnv["FinalGoal"]]["Complete"]
+compiledProof = LeanImportString[LeanExportString[leanEnv]];
+MatchQ[compiledProof["FinalGoal"]["KernelCheck"], _Success]
 ```
 
 <!-- => True -->

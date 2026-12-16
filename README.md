@@ -42,7 +42,8 @@ PacletInstall[ResourceObject["https://www.wolframcloud.com/obj/wolframinstitute/
 - **Provenance and verification** — the axioms a theorem depends on, a kernel replay of its module that catches declarations which skipped the kernel, the module that declares it, and its source
 - **Builds and evaluation** — `LeanBuild` builds a Lake project; `LeanEvaluate` runs `#eval` and returns the value as Wolfram data
 - **Graphs** — expression trees and the dependency graph of a proof
-- **ProofToLean** — transpile Wolfram `ProofObject` to Lean environments
+- **LeanTacticReplay** — check Lean tactics in TypeTheory and link the steps to their source
+- **ProofToLean** — translate equational Wolfram `ProofObject` steps into checked Lean theorems
 - **TypeTheory bridge**: `LeanToTypeTheory` imports Lean constants into the Wolfram Language proof engine [TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/TypeTheory), whose own kernel checks them again: all of Lean's `Init.Prelude`, 147 whole modules of Mathlib, from `Mathlib.Basic.Nonempty` to complex analysis, derivatives, real powers, inner product spaces and the p-adic numbers, mutual and nested inductive types, string literals, quotients with their computation rule, and arithmetic on literals, which TypeTheory computes with integers as Lean's kernel does with GMP; `TypeTheoryToLean` writes TypeTheory proofs, mutual blocks included, as Lean source for Lean's kernel
 - **LeanCompile** — lower Lean definitions to native code through `FunctionCompile`
 
@@ -75,33 +76,88 @@ LeanEvaluate["(List.range 10).map (· ^ 2)"]
 
 ### Tactic proofs in both directions
 
-The [induction example](Notebooks/ZeroLeftIdentity.md) uses the tactic bridge in this source tree. With a recorded TypeTheory proof, `TypeTheoryToLean` can write a Lean `by` block and have Lean check it. `LeanTacticsToTypeTheory` reads the declaration's source and replays its steps against a fresh TypeTheory goal.
+The tactic bridge in this source tree needs its matching native shim. The released LeanLink 1.3.0 predates `LeanTacticReplay`. With TypeTheory 0.94.1, a complete script can start from a TypeTheory statement. For example, Lean can infer a witness while solving an equality.
 
 ```wolfram
-source = TypeTheoryToLean[proved, ZeroLeftIdentity, "ProofStyle" -> "Tactics"];
-lean = LeanImportString[source];
-goal = TypeTheoryProof[ForAll[{Typed[n, NonNegativeIntegers]}, 0 + n == n]];
-steps = LeanTacticsToTypeTheory[lean["TypeTheory.ZeroLeftIdentity"], goal]
+Needs["Wolfram`LeanLink`"]
+Needs["WolframInstitute`TypeTheory`"]
+prelude = TypeTheoryEnvironment["Prelude"];
+goal = TypeTheoryProof[
+    ForAll[{Typed[a, NonNegativeIntegers]},
+        Exists[{Typed[n, NonNegativeIntegers]}, n == a]],
+    prelude];
+script = "by
+  intro a
+  apply Exists.intro
+  · rfl";
+checked = LeanTacticReplay[goal, script, "Name" -> "WitnessByEquality"];
+{checked["Proof"]["Goals"], checked["Axioms"]}
+(* {{}, {}} *)
+
+proved = checked["Environment"];
+proved[checked["Name"]]["Tactics"] === checked["Tactics"]
+(* True *)
+
+source = TypeTheoryToLean[proved, checked["Name"], "ProofStyle" -> "Tactics"];
+StringEndsQ[source, script <> "\n"]
+(* True *)
 ```
 
-Supported scripts use `intro`, `assumption`, `rfl`, `apply`, `exact` and one natural-number induction with explicit zero and successor cases. Unsupported steps give a `Failure`. For explicit proof terms, use `TypeTheoryToLean[proved, ZeroLeftIdentity]`.
+Lean runs the tactic code. TypeTheory checks each assignment against the corresponding goal and its local hypotheses. Inspect `checked["Steps"]` for the source spans and goal identifiers. For a theorem in a module, use `LeanTacticReplay[env, "name"]` with its original source and imports available. Only elaborate trusted Lean code. The bridge rejects transitive dependencies on `sorryAx`. Review `"Axioms"` for other assumptions, including those introduced by native computations.
+
+You can also start from the Lean theorem. Open its statement as an exercise and try a different proof. LeanLink leaves the original theorem out of the TypeTheory environment and refuses to use it through a second declaration.
+
+```wolfram
+lean = LeanImportString[source];
+question = LeanToTypeTheory[lean, checked["Name"], "ProofStyle" -> "Goal"];
+start = LeanState[lean, checked["Name"]];
+done = LeanTactic[{"intro a", "exact ⟨a, rfl⟩"}][start];
+replayed = LeanTacticReplay[done];
+{replayed["Proof"]["Goals"], replayed["Axioms"], KeyExistsQ[question["Environment"], checked["Name"]]}
+(* {{}, {}, False} *)
+```
+
+With a TypeTheory build that provides `"CoreGoals"`, `"Refine"`, `"Focus"` and `"Clear"`, you can also switch languages in the middle of a proof. Read the actual assignments from a live Lean state, choose the witness in Lean, then close the equality in TypeTheory.
+
+```wolfram
+If[MemberQ[question["Properties"], "CoreGoals"],
+    middle = LeanTactic[{"intro a", "apply Exists.intro"}][start];
+    transferred = LeanToTypeTheory[middle];
+    chosen = LeanTactic["case w => exact a"][transferred];
+    finished = TypeTheoryTactic["Reflexivity"][chosen];
+    {middle["GoalCount"], Length[transferred["Goals"]], finished["Goals"]}]
+(* {2, 2, {}} *)
+LeanFreeEnvironment[lean];
+```
+
+You can start in TypeTheory too.
+
+```wolfram
+started = TypeTheoryTactic["Introduce", a][goal];
+pending = LeanTactic["apply Exists.intro"][started];
+chosen = LeanTactic["case w => exact a"][pending];
+finished = TypeTheoryTactic["Reflexivity"][chosen];
+finished["Goals"]
+(* {} *)
+```
+
+The [tactic tutorial](docs/paclet/en/Tutorials/TacticProofs.md) also checks an equational `ProofObject` and reads its steps back from a full `.tte`. The [induction example](Notebooks/ZeroLeftIdentity.md) starts in TypeTheory and asks Lean to check the generated `by` block. The [test modules](bench/TacticBridge/) exercise tactic families from the Riemann hypothesis sources.
 
 ## Documentation
 
-The [documentation site](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink) has a reference page for every symbol, the guide [Lean 4 from the Wolfram Language](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink#guide/LeanLink), and these tutorials:
+The [documentation site](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink) describes the published paclet. The [guide](docs/paclet/en/Guides/LeanLink.md) and tutorials below follow this source tree.
 
-- [Getting Started with LeanLink](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink#tutorial/LeanLinkIntro) — environments, terms, proof states and tactics
-- [Computing with Mathlib](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink#tutorial/ComputingWithMathlib): installing Mathlib, and exact values from its functions
-- [Exact Arithmetic Patterns](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink#tutorial/ArithmeticPatterns): binomial coefficients, common divisors and totients, computed in Lean and plotted
-- [Observing Partial Computations](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink#tutorial/PartialComputations): Mathlib's partial recursive codes, run with bounded fuel
-- [Values, Types and Checked Proofs](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink#tutorial/ValuesAndProofs): evaluations, kernel-checked theorems and noncomputable definitions
-- [Exploring Mathlib with LeanLink](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink#tutorial/ExploringMathlib) — Mathlib theorems, their binders and typeclasses
-- [An Import Graph for Mathlib](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink#tutorial/ImportGraph) — Mathlib's module dependencies, by namespace
-- [Checking Mathlib with TypeTheory](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink#tutorial/CheckingMathlib) — a whole module of Mathlib, checked again by TypeTheory's kernel
+1. [Getting Started with LeanLink](docs/paclet/en/Tutorials/LeanLinkIntro.md) introduces environments, terms, proof states and tactics.
+2. [Computing with Mathlib](docs/paclet/en/Tutorials/ComputingWithMathlib.md) installs Mathlib and computes exact values.
+3. [Exploring Mathlib with LeanLink](docs/paclet/en/Tutorials/ExploringMathlib.md) inspects theorems, binders and typeclasses.
+4. [Exact Arithmetic Patterns](docs/paclet/en/Tutorials/ArithmeticPatterns.md) plots binomial coefficients, common divisors and totients.
+5. [Observing Partial Computations](docs/paclet/en/Tutorials/PartialComputations.md) runs partial recursive codes with a bound on the number of steps.
+6. [Values, Types and Checked Proofs](docs/paclet/en/Tutorials/ValuesAndProofs.md) relates evaluations, theorem proofs and noncomputable definitions.
+7. [An Import Graph for Mathlib](docs/paclet/en/Tutorials/ImportGraph.md) groups module dependencies by namespace.
+8. [Checking Mathlib with TypeTheory](docs/paclet/en/Tutorials/CheckingMathlib.md) checks a whole module in TypeTheory.
+9. [Checking Tactic Proofs in Lean and TypeTheory](docs/paclet/en/Tutorials/TacticProofs.md) follows witnesses and branches through both proof systems and reopens an equational proof from a full `.tte` archive.
 
-The same pages install with the paclet and open in the Documentation Center.
-
-A standalone notebook, not part of the documentation: [TuringMachineSuccessor](https://www.wolframcloud.com/obj/nikm/LeanLink/TuringMachineSuccessor.nb) — proving Turing machines compute successor, with proof term graphs for every class in (2,2) and (3,2).
+The standalone [TuringMachineSuccessor](https://www.wolframcloud.com/obj/nikm/LeanLink/TuringMachineSuccessor.nb) notebook proves that Turing machines compute successor and shows proof term graphs for every class in (2,2) and (3,2).
 
 ## Building
 
@@ -129,23 +185,23 @@ To check the Windows shim without Windows, `Native/shim/wine/test_windows_shim.s
 
 ### Toolchain
 
-`LeanLink/Assets/lean-toolchain` names the toolchain LeanLink is built against, the one `Native/lean-toolchain` pins. After changing both, `wolframscript -file update_mathlib.wls` pins the Lake project `InstallMathlib` installs, `LeanLink/Assets/Mathlib`, to the matching Mathlib release.
+`LeanLink/Assets/lean-toolchain` names the toolchain LeanLink is built against, the one `Native/lean-toolchain` pins. After changing both, `wolframscript -f update_mathlib.wls` pins the Lake project `InstallMathlib` installs, `LeanLink/Assets/Mathlib`, to the matching Mathlib release.
 
 ### Documentation
 
 ```bash
-wolframscript -file build_docs.wls
+wolframscript -f build_docs.wls
 ```
 
-Builds the markdown pages in `docs/paclet/en/` into notebooks under `LeanLink/Documentation/English/`, and `docs/paclet/en/ResourceDefinition.md` into `LeanLink/ResourceDefinition.nb`, with [PacletPage](https://www.wolframcloud.com/obj/wolframinstitute/DeployedResources/Paclet/WolframInstitute/PacletPage) 0.3.11 or later, installed or in a checkout named by `PACLETPAGE_DIR`. The build stops on a page that does not convert, or whose section reads a variable that only an earlier section set. Unchanged pages come from a cache; pass `--no-cache` after rebuilding only the native library. [docs/paclet/en/DOC_GUIDE.md](docs/paclet/en/DOC_GUIDE.md) is the guide to writing the pages.
+Builds the markdown pages in `docs/paclet/en/` into notebooks under `LeanLink/Documentation/English/`, and `docs/paclet/en/ResourceDefinition.md` into `LeanLink/ResourceDefinition.nb`, with [PacletPage](https://www.wolframcloud.com/obj/wolframinstitute/DeployedResources/Paclet/WolframInstitute/PacletPage) 0.3.113, installed or in a checkout named by `PACLETPAGE_DIR`. The build stops on a page that does not convert, or whose section reads a variable that only an earlier section set. The build reuses unchanged pages from the cache. Pass `--no-cache` after rebuilding only the native library. [docs/paclet/en/DOC_GUIDE.md](docs/paclet/en/DOC_GUIDE.md) is the guide to writing the pages.
 
 ### Publishing
 
 ```bash
-wolframscript -file release.wls              # the documentation site and the paclet resource
-wolframscript -file release.wls --dry-run    # build and check, deploy nothing
-wolframscript -file release.wls --republish  # replace this version's release, as after a docs-only fix
-wolframscript -file submit.wls               # the Wolfram Paclet Repository
+wolframscript -f release.wls              # the documentation site and the paclet resource
+wolframscript -f release.wls --dry-run    # build and check, deploy nothing
+wolframscript -f release.wls --republish  # replace this version's release, as after a docs-only fix
+wolframscript -f submit.wls               # the Wolfram Paclet Repository
 ```
 
 `release.wls` builds and checks the documentation as `build_docs.wls` does, then builds the paclet archive (without the Lean runtime), checks that the archive loads on its own in a fresh kernel, deploys the paclet resource, and publishes and checks the [documentation site](https://www.wolframcloud.com/obj/wolframinstitute/LeanLink). It publishes from a kernel connected as `wolframinstitute@wolframinstitute.org`. A dry run deploys nothing, runs under any login, and leaves the archive in `LeanLink/build/`, ready for `PacletInstall`. PacletPage refuses to replace a version already published from another commit: bump the version, or pass `--republish` for a documentation-only fix.

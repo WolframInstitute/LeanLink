@@ -7,10 +7,10 @@
 $repoDir = DirectoryName[$InputFileName]
 
 (* The documentation's outputs and the released archive come from a released Wolfram Language, 15.0 now:
-   wolframscript -file, never a prototype kernel, whatever else the machine has. *)
+   wolframscript -f, never a prototype kernel, whatever else the machine has. *)
 
 If[ StringContainsQ[$Version, "Prototype"],
-    Print["FATAL: this kernel is ", $Version, ". Build and release with a released Wolfram Language, through wolframscript -file."];
+    Print["FATAL: this kernel is ", $Version, ". Build and release with a released Wolfram Language, through wolframscript -f."];
     Exit[1]
 ]
 
@@ -24,51 +24,35 @@ $docsDir = FileNameJoin[{$repoDir, "docs", "paclet", "en"}]
 
 $siteAccount = "wolframinstitute@wolframinstitute.org"
 
-(* PacletPage evaluates each tutorial in one context, since LeanLink's tutorials
-   use in later sections what earlier ones define, and runs every other page's
-   sections, and each example between ---, in a clean context. 0.3.8 reports a
-   section reading a name only an earlier section gave a value (the reset has
-   cleared it, so the cell renders unevaluated or wrong while the page still
-   builds), and lets a dry run that does not build report the account check
-   rather than refuse. 0.3.11 stops a deploy at the first failed cloud write and
-   replaces the documentation in place, so a deploy that stops leaves the live
-   pages served; an older one could leave the resource without them. 0.3.80
-   is the first release fit to build on Wolfram 15.0: 0.3.74 and 0.3.75 stop
-   a page kernel crashing on network access (it fetches with curl), 0.3.78
-   fixes the converter's warm cache, 0.3.79 keys an example's cache by the
-   kernel and links only to pages that exist, and 0.3.80 keeps building the
-   archive from hanging. 0.3.74 itself fails a release's site check. *)
+(* A tutorial shares a context across sections. Each reference example
+   starts with a clean context. Keep the converter version fixed so local
+   builds and the published documentation give the same outputs. *)
 
-$minPacletPage = "0.3.80"
+$pacletPageVersion = "0.3.113"
 
 $pacletPageResource = "https://www.wolframcloud.com/obj/wolframinstitute/DeployedResources/Paclet/WolframInstitute/PacletPage"
 
-versionKey[v_String] := PadRight[FromDigits /@ StringCases[v, DigitCharacter..], 3]
-
-newEnoughQ[p_PacletObject] := Order[versionKey[p["Version"]], versionKey[$minPacletPage]] <= 0
-
-newEnoughQ[_] := False
-
-(* The newest PacletPage this machine has, with a checkout named by PACLETPAGE_DIR
-   added to the candidates. Nothing is installed: a missing or older PacletPage
-   stops the script with the line that installs the current release. *)
+(* Use the same fixed PacletPage version as TypeTheory. A checkout can supply
+   that version through PACLETPAGE_DIR. *)
 
 loadPacletPage[] := Block[{dir = Environment["PACLETPAGE_DIR"], paclet},
     If[ StringQ[dir],
-        If[ ! DirectoryQ[dir],
-            Print["FATAL: PACLETPAGE_DIR is not a directory: ", dir];
+        If[ ! FileExistsQ[FileNameJoin[{dir, "PacletInfo.wl"}]],
+            Print["FATAL: Missing PacletInfo.wl in PACLETPAGE_DIR ", dir];
             Exit[1]
         ];
-        PacletDirectoryLoad[dir]
+        PacletDirectoryLoad[dir];
+        paclet = PacletObject[File[dir]]
+        ,
+        paclet = First[PacletFind[{"WolframInstitute/PacletPage", $pacletPageVersion}], None]
     ];
-    paclet = First[PacletFind["WolframInstitute/PacletPage"], None];
-    If[ ! newEnoughQ[paclet],
-        Print["FATAL: PacletPage ", $minPacletPage, " or later is needed; this machine has ", If[paclet === None, "none", paclet["Version"]], ". Install it in a fresh kernel with"];
+    If[ ! MatchQ[paclet, _PacletObject] || paclet["Name"] =!= "WolframInstitute/PacletPage" || paclet["Version"] =!= $pacletPageVersion,
+        Print["FATAL: PacletPage ", $pacletPageVersion, " is needed. Install it in a fresh kernel with"];
         Print["    PacletInstall[ResourceObject[\"", $pacletPageResource, "\"]]"];
         Print["or set PACLETPAGE_DIR to a PacletPage checkout."];
         Exit[1]
     ];
-    Needs["WolframInstitute`PacletPage`"];
+    Get[FileNameJoin[{paclet["Location"], "Kernel", "PacletPage.wl"}]];
     loadTypeTheory[];
     paclet["Version"]
 ]
@@ -92,8 +76,10 @@ loadTypeTheory[] := With[{dir = Environment["TYPETHEORY_DIR"]},
    a kernel of its own, several GB each, so a build sharing the machine sets a small count. *)
 
 $buildOptions = {
-    "Source" -> $docsDir,
-    "Parallel" -> Replace[Environment["PACLETPAGE_PARALLEL"], {count_String /; StringMatchQ[count, DigitCharacter ..] && FromDigits[count] > 0 :> FromDigits[count], _ -> Automatic}]
+    "Source" -> $docsDir, "Parallel" -> Replace[
+        Environment["PACLETPAGE_PARALLEL"],
+        {count_String /; StringMatchQ[count, DigitCharacter..] && FromDigits[count] > 0 :> FromDigits[count], _ -> Automatic}
+    ]
 }
 
 (* A build is good when every page converted and no section reads a name that
@@ -137,4 +123,4 @@ $resourceOptions = {"Exclude" -> {"LibraryResources/*/libleanshared*", "LibraryR
 (* Feedback sent through the site's form is readable by the site's owner, by
    signed-in wolframinstitute.org accounts, and by the readers listed. *)
 
-$siteOptions = {"FeedbackOptions" -> {"Domains" -> {"wolframinstitute.org"}, "Readers" -> {"nikm@wolfram.com"}}}
+$siteOptions = {"FeedbackOptions" -> {"Domains" -> {"wolframinstitute.org"}, "Readers" -> {"nikm@wolfram.com"}}, "VersionLabel" -> True, "Footer" -> True, "SymbolsRail" -> True}

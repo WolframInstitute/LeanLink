@@ -1,13 +1,13 @@
 ---
 Template: TechNote
 Name: ValuesAndProofs
-Title: Values, Types and Checked Proofs
+Title: 6. Values, Types and Checked Proofs
 Context: Wolfram`LeanLink`
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/tutorial/ValuesAndProofs
 Keywords: [Lean, Mathlib, types, kernel, proof, axioms, noncomputable, sorry, LeanVerify]
 RelatedGuides: [LeanLink]
-RelatedTutorials: [ComputingWithMathlib, ArithmeticPatterns, PartialComputations]
+RelatedTutorials: [ComputingWithMathlib, ArithmeticPatterns, PartialComputations, TacticProofs]
 ---
 
 An evaluation computes a value for the inputs it is given. A theorem states a proposition for all its inputs, with a proof that Lean's kernel checks. The difference matters when a tested example becomes a claim about every input. This tutorial evaluates with [LeanEvaluate](), proves and checks with [LeanImportString]() and [LeanVerify](), and keeps noncomputable definitions as typed terms. It needs the Mathlib that [InstallMathlib]() installs; every example is guarded so the page still builds where Mathlib is not installed.
@@ -46,13 +46,13 @@ proofs = LeanImportString[env, "theorem squareIdentity (x : Int) : (x + 1)^2 = x
 
 <!-- => LeanEnvironment summary box -->
 
-[LeanVerify]() checks the theorem in Lean's kernel and audits the axioms it depends on:
+[LeanVerify]() checks the theorem in Lean's kernel and audits its axioms. Show the explanation from the [Success]() result:
 
 ```wl
-LeanVerify[proofs["squareIdentity"]]
+Replace[LeanVerify[proofs["squareIdentity"]], report_Success :> report["MessageTemplate"]]
 ```
 
-<!-- => Success[...] -->
+<!-- => "Lean's kernel accepts the theorem with standard axioms." -->
 
 The theorem's statement:
 

@@ -17,22 +17,25 @@ where they disagree (noted inline).
 
 Every page is a *twin*: the `.md` source and the evaluated `.nb` that MTN
 builds from it. A page is not done until you have **built it and read back
-every output cell**. Run the build with the `wl` CLI (not `wolframscript` -
-its init can wedge kernels):
+every output cell**. Use an isolated, memory-limited build kernel. Run the following in the project directory on the build worker.
 
 ```
-wolframscript -file build_docs.wls
+wolframscript -f build_docs.wls
 ```
 
 `build_docs.wls` auto-discovers every `docs/paclet/en/**/*.md` whose frontmatter names a
-page template, so a new page builds with no wiring. It needs PacletPage 0.3.11 or
-later, installed or in a checkout named by `PACLETPAGE_DIR` (see
+page template, so a new page builds with no wiring. It uses PacletPage 0.3.113,
+installed or in a checkout named by `PACLETPAGE_DIR` (see
 [`pacletpage.wl`](../../../pacletpage.wl)). The `<!-- => ... -->` hint
 after a cell is **author-facing only** - MTN strips HTML comments before
 evaluating, so a hint is never checked against the real output. That is exactly
 why you must read the built `.nb` back: the hint records what you *expect*, the
 build produces what is *real*. Probe each example against the live paclet first
 and paste the real result into the hint - a wrong hint is worse than none.
+
+Prefix tutorial titles with their sequence number, as in `Title: 1. Getting
+Started with LeanLink`. Keep that sequence in the guide's `RelatedTutorials`.
+PacletPage uses the numbers to order the sidebar and shows the titles without them.
 Iterating on one page is cheap: each page's notebook is cached under a key of its
 source and the paclet's Wolfram Language code (`PacletInfo.wl`, `Kernel/`), so a
 rebuild converts only the pages that changed. The key does not cover the native

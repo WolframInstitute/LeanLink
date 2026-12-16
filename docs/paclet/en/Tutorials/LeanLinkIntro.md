@@ -1,14 +1,14 @@
 ---
 Template: TechNote
 Name: LeanLinkIntro
-Title: Getting Started with LeanLink
+Title: 1. Getting Started with LeanLink
 Context: Wolfram`LeanLink`
 ContextPath: [WolframInstitute`TypeTheory`]
 Paclet: Wolfram/LeanLink
 URI: Wolfram/LeanLink/tutorial/LeanLinkIntro
 Keywords: [Lean, LeanLink, getting started, import, proof, tactic, ProofToLean, TypeTheory, LeanTacticsToTypeTheory]
 RelatedGuides: [LeanLink]
-RelatedTutorials: [ExploringMathlib, ImportGraph]
+RelatedTutorials: [TacticProofs, ExploringMathlib, ImportGraph]
 ---
 
 LeanLink embeds the [Lean 4](https://lean-lang.org/) theorem prover in the Wolfram Language. This tutorial loads a small bundled environment, inspects Lean types and proof terms, runs interactive tactic proofs, and round-trips proofs between the two systems. One environment is imported up front and reused throughout.
@@ -172,10 +172,33 @@ andComm = LeanState[env["and_comm_proof"]]
 `constructor` splits the conjunction goal into two:
 
 ```wl
-LeanTactic["constructor"][LeanTactic["intro P Q h"][andComm]]
+split = LeanTactic["constructor"][LeanTactic["intro P Q h"][andComm]]
 ```
 
 <!-- => 2 goals: P Q : Prop, h : P ∧ Q ⊢ Q, and the same context ⊢ P -->
+
+Each goal has a case tag. We can solve the right branch first and return to the left branch.
+
+```wl
+#["Case"] & /@ split["Goals"]
+```
+
+<!-- => {"left", "right"} -->
+
+```wl
+finished = LeanTactic[{"case right => exact h.1", "exact h.2"}][split];
+{finished["Complete"], finished["Axioms"]}
+```
+
+<!-- => {True, {}} -->
+
+The successful commands include the introduction and the split. [LeanTacticReplay]() can check these commands against a fresh TypeTheory goal.
+
+```wl
+finished["Tactics"]
+```
+
+<!-- => {LeanTactic["intro P Q h"], LeanTactic["constructor"], LeanTactic["case right => exact h.1"], LeanTactic["exact h.2"]} -->
 
 ## Goal Properties
 
@@ -235,52 +258,46 @@ imported["myT"]["TypeForm"]
 
 ## Transpiling a Wolfram Proof
 
-[ProofToLean]() turns a Wolfram [ProofObject]() into a checkable [LeanEnvironment]() of axioms, lemmas, and a final theorem:
+Suppose that `a == b` and `b == c`. [FindEquationalProof]() can prove `a == c` by substitution. [ProofToLean]() translates that inference into a Lean proof.
 
 ```wl
 leanEnv = ProofToLean[FindEquationalProof[a == c, {a == b, b == c}]]
 ```
 
-<!-- => LeanEnvironment summary box: 5 constants -->
+<!-- => LeanEnvironment summary box: 2 constants -->
 
-Its constants:
+The two declarations prove the substitution lemma and the final goal.
 
 ```wl
 Keys[leanEnv]
 ```
 
-<!-- => {"Ax1", "Ax2", "Hyp1", "SL1", "FinalGoal"} -->
+<!-- => {"SL1", "FinalGoal"} -->
 
-The transpiled goal re-checks - opening it with [LeanState]() drives it to completion:
+Compile the generated module and ask Lean's kernel to check the proofs.
 
 ```wl
-LeanState[leanEnv["FinalGoal"]]["Complete"]
+compiledProof = LeanImportString[LeanExportString[leanEnv]];
+MatchQ[compiledProof["FinalGoal"]["KernelCheck"], _Success]
 ```
 
 <!-- => True -->
 
-The whole thing as Lean source:
+Inspect the source. Both equations are hypotheses of the theorem, so Lean has to derive the conclusion from them.
 
 ```wl
 LeanExportString[leanEnv]
 ```
 
-<!-- =>
-axiom U : Type
+<!-- => Lean source with U, SL1 and FinalGoal. The equations Ax1 and Ax2 are hypotheses of each theorem. -->
 
-axiom Ax1 : ∀ (b : U) (a : U), b = a
-axiom Ax2 : ∀ (b : U) (c : U), b = c
-axiom Hyp1 : ∀ (a : U) (c : U), a = c
-theorem SL1 : ∀ (a : U) (c : U), a = c := by
-  intro a c
-  have h := Ax2 a c
-  conv at h => lhs; simp only [Ax1]
-  exact h
+To follow the proof back to the original graph, look up the inputs of the final step. They refer to rows of the proof object's `"ProofDataset"`.
 
-theorem FinalGoal : ∀ (a : U) (c : U), a = c := by
-  intro a c
-  exact SL1 a c
--->
+```wl
+Information[leanEnv, "ProofObjectLinks"]["FinalGoal"]["Inputs"]
+```
+
+<!-- => {{"Hypothesis", 1}, {"SubstitutionLemma", 1}} -->
 
 ## Importing from Mathlib
 
@@ -369,3 +386,54 @@ LeanTacticsToTypeTheory[identityLean["TypeTheory.IdentityProof"], identityGoal] 
 ```
 
 <!-- => True -->
+
+## Checking a Lean Induction in TypeTheory
+
+For a proof by induction we can give [LeanTacticReplay]() the whole script, including case labels. Start in TypeTheory with the statement $0+n=n$.
+
+```wl
+zeroGoal = TypeTheoryProof[ForAll[{Typed[n, NonNegativeIntegers]}, 0 + n == n],
+    TypeTheoryEnvironment["Prelude"]];
+```
+
+Prove the successor case first. The induction hypothesis `ih` identifies $0+k$ with $k$. Applying the successor function to both sides gives the equality needed for $k+1$.
+
+```wl
+zeroScript = "by
+  intro n
+  induction n with
+  | succ k ih => exact congrArg Nat.succ ih
+  | zero => rfl";
+zero = LeanTacticReplay[zeroGoal, zeroScript, "Name" -> "ZeroLeftIdentity"];
+zero["Proof"]
+```
+
+<!-- => Proof complete -->
+
+Lean generates separate goals for the two cases. The labels identify the goals even when the proof takes them out of order.
+
+```wl
+Cases[Lookup[zero["Steps"], "Case"], _String]
+```
+
+<!-- => {"succ", "zero"} -->
+
+The theorem stores the checked tactic sequence. TypeTheory can check the steps even when a single Lean tactic performs several operations.
+
+```wl
+zeroEnv = zero["Environment"];
+zeroEnv["ZeroLeftIdentity"]["Tactics"] === zero["Tactics"]
+```
+
+<!-- => True -->
+
+Read the proof back as a Lean script. [TypeTheoryToLean]() verifies the saved steps against the original source and checks the theorem in Lean again.
+
+```wl
+zeroSource = TypeTheoryToLean[zeroEnv, "ZeroLeftIdentity", "ProofStyle" -> "Tactics"];
+StringEndsQ[zeroSource, zeroScript <> "\n"]
+```
+
+<!-- => True -->
+
+When saving the environment to a `.tte` file, keep `zeroSource` as well. After reopening the archive in a fresh kernel, pass `"LeanEnvironment" -> LeanImportString[zeroSource]` to [TypeTheoryToLean]() to authorize the original script for rechecking.
