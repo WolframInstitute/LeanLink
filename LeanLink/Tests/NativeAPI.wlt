@@ -475,7 +475,8 @@ VerificationTest[StringContainsQ[$ptlExportSrc, "axiom"], True, TestID -> "LeanE
 
 VerificationTest[StringContainsQ[$ptlExportSrc, "theorem"] && StringLength[$ptlExportSrc] > 100, True, TestID -> "LeanExportString-ProofToLean-HasTheorem"]
 
-VerificationTest[StringContainsQ[$ptlExportSrc, "intro"], True, TestID -> "LeanExportString-ProofToLean-HasIntro"]
+(* The premises are binders of each theorem, so its proof introduces nothing. *)
+VerificationTest[StringContainsQ[$ptlExportSrc, ":= by"] && StringFreeQ[$ptlExportSrc, "intro"], True, TestID -> "LeanExportString-ProofToLean-HasTacticProof"]
 
 VerificationTest[StringContainsQ[$ptlExportSrc, "rfl"] || StringContainsQ[$ptlExportSrc, "exact"], True, TestID -> "LeanExportString-ProofToLean-HasExact"]
 
@@ -518,7 +519,7 @@ VerificationTest[
 (* LeanEnvironment Properties                                         *)
 (* ================================================================ *)
 
-VerificationTest[Information[$ptlEnv, "Properties"], {"Constants", "Kinds", "Handle", "Source", "DeclOrder", "Preamble", "Imports", "ProjectDir", "Valid"}, TestID -> "LeanEnvironment-Properties-List"]
+VerificationTest[Information[$ptlEnv, "Properties"], {"Constants", "Kinds", "Handle", "Source", "DeclOrder", "Preamble", "ProofObjectLinks", "Imports", "ProjectDir", "Valid"}, TestID -> "LeanEnvironment-Properties-List"]
 
 VerificationTest[Information[$ptlEnv, "Constants"], Keys[$ptlEnv], TestID -> "LeanEnvironment-Constants-EqualsKeys"]
 
