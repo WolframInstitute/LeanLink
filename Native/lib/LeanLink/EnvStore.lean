@@ -117,6 +117,40 @@ def loadedEnvironment? (handle : UInt64) : IO (Option (Environment × Option Sea
 def initLeanLink : IO UInt32 := do
   return 0
 
+/-- A proof state is a persistent branch of the owning Lean environment.
+    Keep the root and its type so an empty goal list alone cannot certify it. -/
+structure ProofState where
+  handle : UInt64
+  root : MVarId
+  type : Expr
+  levels : List Name
+  env : Environment
+  metaState : Meta.State
+  coreState : Core.State
+  goals : List MVarId
+
+/-- Global mutable store of proof states, keyed by UInt64 ID. -/
+private initialize proofStore : IO.Ref (Std.HashMap UInt64 ProofState) ← IO.mkRef {}
+
+/-- Counter for proof state IDs. -/
+private initialize nextProofId : IO.Ref UInt64 ← IO.mkRef 1
+
+-- Imports requested without extensions keep the small MetaM interpreter.
+-- Do not load or run an imported tactic extension behind the caller's back.
+private initialize withoutExtensions : IO.Ref (Std.HashSet UInt64) ← IO.mkRef {}
+
+/-- Keep the environment and the matching import path together. An interactive
+    native decision can also own a short-lived handle until its dependencies
+    have been checked. The original environment is unchanged. -/
+def storeEnvironment (env : Environment) (withExtensions := true) : IO UInt64 := do
+  let handle ← nextHandle.get
+  nextHandle.set (handle + 1)
+  envStore.modify fun m => m.insert handle env
+  let searchPath ← Lean.searchPathRef.get
+  searchPathStore.modify fun m => m.insert handle searchPath
+  if !withExtensions then withoutExtensions.modify (·.insert handle)
+  return handle
+
 /-- Load an environment from comma-separated imports and colon-separated search paths, with the
     extensions' state when `loadExts` is not 0. Returns a handle (UInt64) for the loaded environment.
     Returns 0 on failure, with Lean's reason kept for `leanlink_last_load_error`. -/
@@ -126,12 +160,7 @@ def loadEnvExport (importsStr : @& String) (searchPathStr : @& String) (loadExts
   lastLoadError.set ""
   try
     let env ← loadEnv imports searchPathStr (loadExts != 0)
-    let handle ← nextHandle.get
-    nextHandle.set (handle + 1)
-    envStore.modify fun m => m.insert handle env
-    let searchPath ← Lean.searchPathRef.get
-    searchPathStore.modify fun m => m.insert handle searchPath
-    return handle
+    storeEnvironment env (loadExts != 0)
   catch e =>
     lastLoadError.set (toString e)
     IO.eprintln s!"[LeanLink] loadEnv error: {e}"
@@ -181,6 +210,8 @@ def freshFingerprintExport (importsStr : @& String) (searchPathStr : @& String) 
 def freeEnvExport (handle : UInt64) : IO Unit := do
   envStore.modify fun m => m.erase handle
   searchPathStore.modify fun m => m.erase handle
+  withoutExtensions.modify (·.erase handle)
+  proofStore.modify fun m => m.filter fun _ ps => ps.handle != handle
 
 /-- List theorems/constants in the environment, filtered by prefix.
     Returns WXF-encoded Association: <|name -> LeanConstant[...], ...|> -/
@@ -820,19 +851,6 @@ def getUsedConstantsExport (handle : UInt64) (constName : @& String) : IO ByteAr
 -- Phase 3: Proof state store for interactive tactics
 -- ============================================================================
 
-/-- Saved proof state: the MetaM state + list of remaining goal MVarIds -/
-structure ProofState where
-  env : Environment
-  metaState : Meta.State
-  coreState : Core.State
-  goals : List MVarId
-
-/-- Global mutable store of proof states, keyed by UInt64 ID. -/
-private initialize proofStore : IO.Ref (Std.HashMap UInt64 ProofState) ← IO.mkRef {}
-
-/-- Counter for proof state IDs. -/
-private initialize nextProofId : IO.Ref UInt64 ← IO.mkRef 1
-
 /-- Serialize a single goal to WXF -/
 def goalToWXF (env : Environment) (mstate : Meta.State) (goalId : MVarId) : IO ByteArray := do
   let ctx : Core.Context := {
@@ -842,7 +860,7 @@ def goalToWXF (env : Environment) (mstate : Meta.State) (goalId : MVarId) : IO B
   let st : Core.State := { env }
   let res ←
     ((goalId.withContext do
-      let target ← goalId.getType
+      let target ← instantiateMVars (← goalId.getType)
       let targetPP ← PrettyPrinter.ppExpr target
       let lctx ← getLCtx
       let mut ctxEntries : Array ByteArray := #[]
@@ -853,7 +871,10 @@ def goalToWXF (env : Environment) (mstate : Meta.State) (goalId : MVarId) : IO B
             (WXF.string "name", WXF.string ldecl.userName.toString),
             (WXF.string "type", WXF.string s!"{tyPP}"),
             (WXF.string "typeExpr", WXF.exprToWXF ldecl.type)])
+      -- Match the tag Lean's case selector compares, without hygiene markers.
+      let tag := (← goalId.getTag).eraseMacroScopes
       return WXF.wlAssociation #[
+        (WXF.string "case", if tag.isAnonymous then WXF.symbol "None" else WXF.string tag.toString),
         (WXF.string "target", WXF.string s!"{targetPP}"),
         (WXF.string "targetExpr", WXF.exprToWXF target),
         (WXF.string "context", WXF.wlList ctxEntries)]
@@ -877,7 +898,9 @@ def openGoalExport (handle : UInt64) (constName : @& String) : IO ByteArray := d
   let st : Core.State := { env }
   let res ←
     ((do
-      let goalMVar ← Meta.mkFreshExprMVar (some ci.type) .syntheticOpaque `mainGoal
+      -- Start with the same anonymous tag as a theorem's outer by block.
+      -- A display name here would also prefix every subsequent case.
+      let goalMVar ← Meta.mkFreshExprMVar (some ci.type) .syntheticOpaque
       let goalId := goalMVar.mvarId!
       let mstate ← getThe Meta.State
       return (goalId, mstate)
@@ -888,6 +911,7 @@ def openGoalExport (handle : UInt64) (constName : @& String) : IO ByteArray := d
     let proofId ← nextProofId.get
     nextProofId.set (proofId + 1)
     let ps : ProofState := {
+      handle, root := goalId, type := ci.type, levels := ci.levelParams
       env := env
       metaState := mstate
       coreState := coreState'
@@ -900,20 +924,19 @@ def openGoalExport (handle : UInt64) (constName : @& String) : IO ByteArray := d
       (WXF.string "goals", WXF.wlList #[goalWXF]),
       (WXF.string "goalCount", WXF.integer 1)])
 
-/-- Apply a tactic string to a proof state. -/
-@[export leanlink_apply_tactic]
-def applyTacticExport (stateId : UInt64) (tacticStr : @& String) : IO ByteArray := do
-  let store ← proofStore.get
-  let some ps := store[stateId]?
-    | return WXF.serialize (WXF.string s!"ERROR: invalid state ID: {stateId}")
-  if ps.goals.isEmpty then
-    return WXF.serialize (WXF.string "ERROR: no goals to solve")
-  let ctx : Core.Context := {
-    fileName := "<tactic>"
-    fileMap := { source := "", positions := #[0] }
-  }
-  -- Direct MetaM-based tactic dispatch (bypasses parser extensions which aren't
-  -- available in olean-loaded environments)
+-- Native computation is an assumption even if the answer is small. Only
+-- retain the closed Boolean equality generated for the current command.
+-- The caller imports its real axiom, with dependencies, into TypeTheory.
+def nativeAssumption (decl : Name) (info : ConstantInfo) : Bool := Id.run do
+  let .axiomInfo ax := info | return false
+  let .str p suffix := privateToUserName ax.name | return false
+  unless (p == decl ++ `_native.native_decide || p == decl ++ `_native.bv_decide ||
+      p == decl ++ `_native.decide) && suffix.startsWith "ax_" do return false
+  return !ax.isUnsafe && ax.type.isAppOfArity ``Eq 3 &&
+    ax.type.appFn!.appFn!.appArg!.isConstOf ``Bool && ax.type.appArg!.isConstOf ``Bool.true &&
+    !ax.type.hasFVar && !ax.type.hasMVar && !ax.type.hasSorry
+
+private def basicStep (ps : ProofState) (tacticStr : String) : MetaM (List MVarId) := do
   let tacticParts := tacticStr.trimAscii.toString.splitOn " " |>.filter (· ≠ "")
   let tacticName := tacticParts.head!
   -- Strip parentheses from args (tacticSource may wrap apps in parens)
@@ -922,109 +945,183 @@ def applyTacticExport (stateId : UInt64) (tacticStr : @& String) : IO ByteArray 
   let tacticArgs := tacticParts.tail!.map stripParens |>.filter (· ≠ "")
   -- Run the tactic via MetaM
   let goalId := ps.goals.head!
-  let res ←
-    ((goalId.withContext do
-      let newGoals : List MVarId ← match tacticName with
-        | "intro" =>
-          if tacticArgs.isEmpty then
-            let (_, g) ← goalId.intro1
-            pure [g]
-          else
-            let mut g := goalId
-            for name in tacticArgs do
-              let (_, g') ← g.intro name.toName
-              g := g'
-            pure [g]
-        | "intros" =>
-          let (_, g) ← goalId.intros
+  goalId.withContext do
+    let newGoals : List MVarId ← match tacticName with
+      | "intro" =>
+        if tacticArgs.isEmpty then
+          let (_, g) ← goalId.intro1
           pure [g]
-        | "exact" =>
-          -- Resolve each token (hypothesis or constant), fold into application
-          let resolveToken (tok : String) : MetaM Expr := do
-            let name := tok.toName
-            let lctx ← getLCtx
-            match lctx.findFromUserName? name with
-            | some ldecl => pure ldecl.toExpr
-            | none =>
-              -- Fresh universe metavariables, so a universe-polymorphic lemma
-              -- can unify with the goal in the type check below.
-              if ps.env.contains name then Meta.mkConstWithFreshMVarLevels name
-              else throwError s!"unknown term: {tok}"
-          if tacticArgs.isEmpty then throwError "exact requires an argument"
-          let head ← resolveToken tacticArgs.head!
-          let mut term := head
-          for arg in tacticArgs.tail! do
-            let argExpr ← resolveToken arg
-            term := Lean.mkApp term argExpr
-          -- mkApp builds the application unchecked and MVarId.assign is the raw
-          -- assignment, so without this any term closed any goal (exact Nat.zero
-          -- "proved" False). Type-check the term, then require its type to be
-          -- definitionally equal to the goal before assigning.
-          Meta.check term
-          let termType ← Meta.inferType term
-          let goalType ← goalId.getType
-          unless (← Meta.isDefEq termType goalType) do
-            throwError m!"exact: type mismatch{indentExpr term}\nhas type{indentExpr termType}\nbut the goal is{indentExpr goalType}"
-          goalId.assign term
-          pure []
-        | "apply" =>
-          let termStr := " ".intercalate tacticArgs
-          let name := termStr.toName
+        else
+          let mut g := goalId
+          for name in tacticArgs do
+            let (_, g') ← g.intro name.toName
+            g := g'
+          pure [g]
+      | "intros" =>
+        let (_, g) ← goalId.intros
+        pure [g]
+      | "exact" =>
+        -- Resolve each token (hypothesis or constant), fold into application
+        let resolveToken (tok : String) : MetaM Expr := do
+          let name := tok.toName
           let lctx ← getLCtx
-          let e ← match lctx.findFromUserName? name with
-            | some ldecl => pure ldecl.toExpr
-            | none =>
-              match ps.env.find? name with
-              | some ci => pure (Lean.mkConst name (ci.levelParams.map Level.param))
-              | none => throwError s!"unknown identifier: {termStr}"
-          goalId.apply e
-        | "assumption" =>
-          goalId.assumption
-          pure []
-        | "rfl" =>
-          goalId.refl
-          pure []
-        | "constructor" =>
-          -- Manual constructor: find target inductive, apply first ctor
-          let target ← goalId.getType
-          let target ← Meta.whnf target
-          let fn := Expr.getAppFn target
-          let some indName := fn.constName?
-            | throwError "constructor: target is not an inductive application"
-          let some (.inductInfo val) := ps.env.find? indName
-            | throwError s!"constructor: {indName} is not an inductive type"
-          if val.ctors.isEmpty then throwError s!"constructor: {indName} has no constructors"
-          let ctorName := val.ctors.head!
-          let ctorExpr := Lean.mkConst ctorName (val.levelParams.map Level.param)
-          goalId.apply ctorExpr
-        | "trivial" =>
-          try goalId.refl; pure []
-          catch _ => do goalId.assumption; pure []
-        | _ => throwError s!"unsupported tactic: {tacticName}"
-      let mstate ← getThe Meta.State
-      pure (newGoals, mstate)
-    : MetaM (List MVarId × Meta.State)).run' (s := ps.metaState) |>.run ctx ps.coreState).toIO'
+          match lctx.findFromUserName? name with
+          | some ldecl => pure ldecl.toExpr
+          | none =>
+            -- Fresh universe metavariables, so a universe-polymorphic lemma
+            -- can unify with the goal in the type check below.
+            if ps.env.contains name then Meta.mkConstWithFreshMVarLevels name
+            else throwError s!"unknown term: {tok}"
+        if tacticArgs.isEmpty then throwError "exact requires an argument"
+        let head ← resolveToken tacticArgs.head!
+        let mut term := head
+        for arg in tacticArgs.tail! do
+          let argExpr ← resolveToken arg
+          term := Lean.mkApp term argExpr
+        -- mkApp builds the application unchecked and MVarId.assign is the raw
+        -- assignment, so without this any term closed any goal (exact Nat.zero
+        -- "proved" False). Type-check the term, then require its type to be
+        -- definitionally equal to the goal before assigning.
+        Meta.check term
+        let termType ← Meta.inferType term
+        let goalType ← goalId.getType
+        unless (← Meta.isDefEq termType goalType) do
+          throwError m!"exact: type mismatch{indentExpr term}\nhas type{indentExpr termType}\nbut the goal is{indentExpr goalType}"
+        goalId.assign term
+        pure []
+      | "apply" =>
+        let termStr := " ".intercalate tacticArgs
+        let name := termStr.toName
+        let lctx ← getLCtx
+        let e ← match lctx.findFromUserName? name with
+          | some ldecl => pure ldecl.toExpr
+          | none =>
+            match ps.env.find? name with
+            | some ci => pure (Lean.mkConst name (ci.levelParams.map Level.param))
+            | none => throwError s!"unknown identifier: {termStr}"
+        goalId.apply e
+      | "assumption" =>
+        goalId.assumption
+        pure []
+      | "rfl" =>
+        goalId.refl
+        pure []
+      | "constructor" =>
+        -- Manual constructor: find target inductive, apply first ctor
+        let target ← goalId.getType
+        let target ← Meta.whnf target
+        let fn := Expr.getAppFn target
+        let some indName := fn.constName?
+          | throwError "constructor: target is not an inductive application"
+        let some (.inductInfo val) := ps.env.find? indName
+          | throwError s!"constructor: {indName} is not an inductive type"
+        if val.ctors.isEmpty then throwError s!"constructor: {indName} has no constructors"
+        let ctorName := val.ctors.head!
+        let ctorExpr := Lean.mkConst ctorName (val.levelParams.map Level.param)
+        goalId.apply ctorExpr
+      | "trivial" =>
+        try goalId.refl; pure []
+        catch _ => do goalId.assumption; pure []
+      | _ => throwError s!"unsupported tactic: {tacticName}"
+    return newGoals ++ ps.goals.tail!
+
+-- Use the same tactic category and elaborators as a Lean by block.
+-- The old state stays usable on both success and failure.
+private def evaluateStep (ps : ProofState) (decl : Name) (text : String) (syntax? : Option Syntax) :
+    Elab.Term.TermElabM (List MVarId × Meta.State × Array Name) :=
+  Elab.Term.withDeclName decl <| Elab.Term.withoutErrToSorry <| Elab.Term.withLevelNames ps.levels do
+    let goals ← match syntax? with
+      | none => basicStep ps text
+      | some stx => do
+        let goals ← Elab.Tactic.run ps.goals.head! do
+          Elab.Tactic.setGoals ps.goals
+          Elab.Tactic.evalTactic stx[1]
+        Elab.Term.synthesizeSyntheticMVarsNoPostponing
+        goals.filterM fun g => return !(← g.isAssigned)
+    if goals.eraseDups.length != goals.length then throwError "duplicated goal"
+    let value ← instantiateMVars (mkMVar ps.root)
+    if value.hasSorry then throwError "an admission is not a proof"
+    -- An extension can add declarations while leaving goals for the next
+    -- tactic. Audit the new declarations now, before they enter that state.
+    for (name, info) in (← getEnv).constants.map₂.toList do
+      if ps.env.contains name then continue
+      if (info matches .axiomInfo _) && !nativeAssumption decl info then
+        throwError "unexpected axiom {name}"
+    if !goals.isEmpty then
+      Meta.check value
+      unless ← Meta.isDefEq (← Meta.inferType value) ps.type do
+        throwError "tactic changed the type of the original goal"
+    let mut axioms := #[]
+    if goals.isEmpty then
+      if value.hasFVar || value.hasMVar then throwError "incomplete assignment"
+      -- Check under the original type, even for an elaborator that
+      -- assigned a metavariable directly or silently discarded a goal.
+      let name ← mkAuxDeclName `proof
+      axioms ← withoutModifyingEnv do
+        if ← Meta.isProp ps.type then
+          addDecl (.thmDecl {name, type := ps.type, levelParams := ps.levels, value})
+        else
+          addDecl (.defnDecl {name, type := ps.type, levelParams := ps.levels, value, hints := .abbrev, safety := .safe})
+        let used ← collectAxioms name
+        if used.contains ``sorryAx then throwError "the proof depends on sorryAx"
+        for c in used do
+          if ps.env.contains c then continue
+          let some info := (← getEnv).find? c | throwError "unknown axiom {c}"
+          if !nativeAssumption decl info then throwError "unexpected axiom {c}"
+        pure used
+    return (goals, ← getThe Meta.State, axioms)
+
+private def stepError (msg : String) : ByteArray :=
+  WXF.serialize (WXF.string ("ERROR: tactic failed: " ++ msg))
+
+private def runStateStep (ps : ProofState) (stateId : UInt64) (text : String) : IO ByteArray := do
+  let source := "by\n  " ++ text.replace "\n" "\n  " ++ "\n"
+  let env := ps.env.setMainModule `LeanLinkState
+  let ctx : Core.Context := {
+    fileName := "<tactic>", fileMap := FileMap.ofString source
+    options := Elab.async.set {} false
+  }
+  let syntax? ← if (← withoutExtensions.get).contains ps.handle then pure none else do
+    match Parser.runParserCategory env `term source "<tactic>" with
+    | .ok stx =>
+      unless stx.isOfKind `Lean.Parser.Term.byTactic do
+        return stepError "expected a tactic sequence"
+      pure (some stx)
+    | .error msg => return stepError msg
+  let decl := Name.str `LeanLinkState ("step" ++ toString stateId)
+  let next := evaluateStep ps decl text syntax?
+  let st := { ps.coreState with env, messages := {}, traceState := {}, snapshotTasks := #[] }
+  let res ← ((next.run' |>.run' (s := ps.metaState)).run ctx st).toIO'
   match res with
-  | .error e =>
-    let errMsg ← e.toMessageData.toString
-    return WXF.serialize (WXF.string s!"ERROR: tactic failed: {errMsg}")
-  | .ok ((newGoals, newMetaState), newCoreState) =>
-    let allGoals := newGoals ++ ps.goals.tail!
-    let newProofId ← nextProofId.get
-    nextProofId.set (newProofId + 1)
-    let newPS : ProofState := {
-      env := ps.env
-      metaState := newMetaState
-      coreState := newCoreState
-      goals := allGoals
-    }
-    proofStore.modify (·.insert newProofId newPS)
-    let mut goalWXFs : Array ByteArray := #[]
-    for g in allGoals do
-      goalWXFs := goalWXFs.push (← goalToWXF ps.env newMetaState g)
+  | .error e => return stepError (← e.toMessageData.toString)
+  | .ok ((goals, metaState, axioms), coreState) =>
+    if coreState.messages.hasErrors then
+      let errors := coreState.messages.toList.filter (·.severity == .error)
+      return stepError ("\n".intercalate (← errors.mapM (·.data.toString)))
+    let newId ← nextProofId.get
+    let nextState := { ps with env := coreState.env, metaState, coreState, goals }
+    let goalWXFs ← goals.toArray.mapM (goalToWXF coreState.env metaState)
+    nextProofId.set (newId + 1)
+    proofStore.modify (·.insert newId nextState)
     return WXF.serialize (WXF.wlAssociation #[
-      (WXF.string "stateId", WXF.integer newProofId.toNat),
+      (WXF.string "stateId", WXF.integer newId.toNat),
       (WXF.string "goals", WXF.wlList goalWXFs),
-      (WXF.string "goalCount", WXF.integer allGoals.length)])
+      (WXF.string "axioms", WXF.wlList (axioms.map (fun n => WXF.string n.toString))),
+      (WXF.string "goalCount", WXF.integer goals.length)])
+
+/-- Apply a tactic in the environment and import path of the original goal. -/
+@[export leanlink_apply_tactic]
+def applyTacticExport (stateId : UInt64) (tacticStr : @& String) : IO ByteArray := do
+  let some ps := (← proofStore.get)[stateId]? | return stepError "invalid or released proof state"
+  if ps.goals.isEmpty then return stepError "no goals to solve"
+  if tacticStr.trimAscii.isEmpty then return stepError "expected a tactic"
+  let saved ← Lean.searchPathRef.get
+  try
+    if let some path := (← searchPathStore.get)[ps.handle]? then Lean.searchPathRef.set path
+    runStateStep ps stateId tacticStr
+  catch error =>
+    return stepError error.toString
+  finally
+    Lean.searchPathRef.set saved
 
 end LeanLink

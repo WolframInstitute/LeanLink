@@ -78,9 +78,9 @@ LeanFreeEnvironment::usage = "LeanFreeEnvironment[environment] or LeanFreeEnviro
 
 (* Interactive proof objects *)
 
-LeanState::usage = "LeanState[term] opens a proof goal. LeanState[<|...|>] holds proof state. Properties: \"Goals\", \"Complete\", \"GoalCount\"."
+LeanState::usage = "LeanState[term] opens a proof goal. Use \"Goals\" and \"GoalCount\" for remaining goals, \"Tactics\" for successful commands, and \"Axioms\" for the assumptions of a completed native proof."
 
-LeanTactic::usage = "LeanTactic[tacStr] represents a tactic. Apply via LeanTactic[tac][state] \[Rule] new LeanState."
+LeanTactic::usage = "LeanTactic[tacStr] represents a tactic. Apply via LeanTactic[tac][state] \[Rule] new LeanState.\nLeanTactic[tac][proof] runs the Lean tactic on the current TypeTheoryProof goal. TypeTheory checks the assignment and returns the new proof state."
 
 LeanGoal::usage = "LeanGoal[<|...|>] represents a single proof goal with target and context."
 
@@ -3059,12 +3059,23 @@ LeanImport[module_String, opts : OptionsPattern[]] /; ! StringContainsQ[module, 
 (* LeanImport[file, opts] -- standalone .lean file: compile via lean CLI *)
 
 LeanImport[file_String, opts : OptionsPattern[]] /; FileExistsQ[file] && StringEndsQ[file, ".lean"] := Block[{absFile, projDir, modName, tmpDir, oleanFile, result, searchPath, tcFile, tcDir, leanBin, leanLibDir, content, names, projSearch, rootDir, leanPath},
+    If[ TrueQ[OptionValue["PrepareEvaluation"]] && ! TrueQ[OptionValue["LoadExtensions"]],
+        Return[evaluationFailure["NoExtensions", "Evaluation needs the extensions; import with \"LoadExtensions\" -> True."], Block]
+    ];
     absFile = ExpandFileName[file];
     projDir = OptionValue["ProjectDir"];
     (* If within a lake project, delegate to module-based import *)
     If[ projDir =!= Automatic && insideDirectoryQ[absFile, ExpandFileName[projDir]],
         With[{components = FileNameSplit[StringDelete[StringTrim[StringDrop[absFile, StringLength[ExpandFileName[projDir]]], "/" | "\\"], ".lean" ~~ EndOfString]]},
-            Return[LeanImport["Imports" -> {leanModuleName[components]}, "ProjectDir" -> projDir, "Filter" -> If[OptionValue["Filter"] === "", StringRiffle[components, "."], OptionValue["Filter"]], opts], Block]
+            Return[
+                LeanImport[
+                    "Imports" -> {leanModuleName[components]},
+                    "ProjectDir" -> projDir,
+                    "Filter" -> If[OptionValue["Filter"] === "", StringRiffle[components, "."], OptionValue["Filter"]],
+                    opts
+                ],
+                Block
+            ]
         ]
     ];
     (* A source file outside the project (e.g. a LeanImportString snippet) can still
@@ -3127,36 +3138,45 @@ LeanImport[file_String, opts : OptionsPattern[]] /; FileExistsQ[file] && StringE
     ];
     (* Load via lazy pattern *)
     searchPath = StringRiffle[DeleteCases[{tmpDir, projSearch, leanLibDir}, ""], $searchPathSeparator];
-    WithCleanup[result = withEvaluationPreparation[Block[{handle, kinds, res},
-        If[ ! shimLoadableQ[LeanImport],
-            DeleteDirectory[tmpDir, DeleteContents -> True];
-            Return[$Failed, Block]
-        ];
-        handle = loadEnvironment[modName, searchPath];
-        If[ handle === 0 || ! IntegerQ[handle],
-            Message[LeanImport::err, "Failed to load compiled file" <> Replace[lastLoadError[], {reason_String :> ": " <> reason, _ -> ""}]];
-            DeleteDirectory[tmpDir, DeleteContents -> True];
-            Return[$Failed, Block]
-        ];
-        registerHandle[handle, {modName}, searchPath];
-        $handleSource[handle, "ProjectDir"] = If[StringQ[projDir], ExpandFileName[resolveProjDir[projDir]], None];
-        $handleSource[handle, "Files"] = <|modName -> absFile|>;
-        $handleSource[handle, "TemporaryDirectory"] = tmpDir;
-        (* Keep exactly the constants this module declares, read from its own olean
-           data. Matching names scraped from the source text missed everything inside
-           a namespace (environment names are qualified, the scraped ones were not),
-           and anything made by a macro, `private`, or an attribute on the same line. *)
-        kinds = decodeWXF[$moduleConstantKindsFn[handle, modName]];
-        If[! AssociationQ[kinds], LeanFreeEnvironment[handle]; Return[$Failed, Block]];
-        If[! TrueQ[OptionValue["IncludeInternal"]], kinds = KeySelect[kinds, ! isInternalName[#] && ! StringContainsQ[#, "._"]&]];
-        (* "Filter" keeps the names that contain it, as for a module *)
-        If[OptionValue["Filter"] =!= "", kinds = KeySelect[kinds, StringContainsQ[#, OptionValue["Filter"]]&]];
-        registerHandleNames[handle, Keys[kinds]];
-        (* Build lazy LeanTerms *)
-        res = LeanEnvironment[Append[Association @ KeyValueMap[Function[{name, kind}, name -> LeanTerm[<|"Name" -> name, "Kind" -> kind, "_Handle" -> handle|>]], kinds], "_Handle" -> handle]];
-        (* Don't delete tmpDir -- olean needed for lazy queries *)
-        res
-    ], OptionValue["PrepareEvaluation"]],
+    WithCleanup[
+        result = withEvaluationPreparation[
+            Block[{handle, kinds, res},
+                If[ ! shimLoadableQ[LeanImport],
+                    DeleteDirectory[tmpDir, DeleteContents -> True];
+                    Return[$Failed, Block]
+                ];
+                handle = loadEnvironment[modName, searchPath, OptionValue["LoadExtensions"]];
+                If[ handle === 0 || ! IntegerQ[handle],
+                    Message[LeanImport::err, "Failed to load compiled file" <> Replace[lastLoadError[], {reason_String :> ": " <> reason, _ -> ""}]];
+                    DeleteDirectory[tmpDir, DeleteContents -> True];
+                    Return[$Failed, Block]
+                ];
+                registerHandle[handle, {modName}, searchPath];
+                $handleSource[handle, "ProjectDir"] = If[StringQ[projDir], ExpandFileName[resolveProjDir[projDir]], None];
+                $handleSource[handle, "Files"] = <|modName -> absFile|>;
+                $handleSource[handle, "TemporaryDirectory"] = tmpDir;
+                (* Keep exactly the constants this module declares, read from its own olean
+                   data. Matching names scraped from the source text missed everything inside
+                   a namespace (environment names are qualified, the scraped ones were not),
+                   and anything made by a macro, `private`, or an attribute on the same line. *)
+                kinds = decodeWXF[$moduleConstantKindsFn[handle, modName]];
+                If[ ! AssociationQ[kinds],
+                    LeanFreeEnvironment[handle];
+                    Return[$Failed, Block]
+                ];
+                If[! TrueQ[OptionValue["IncludeInternal"]], kinds = KeySelect[kinds, ! isInternalName[#] && ! StringContainsQ[#, "._"]&]];
+                (* "Filter" keeps the names that contain it, as for a module *)
+                If[OptionValue["Filter"] =!= "", kinds = KeySelect[kinds, StringContainsQ[#, OptionValue["Filter"]]&]];
+                registerHandleNames[handle, Keys[kinds]];
+                (* Build lazy LeanTerms *)
+                res = LeanEnvironment[Append[Association @ KeyValueMap[Function[{name, kind}, name -> LeanTerm[<|"Name" -> name, "Kind" -> kind, "_Handle" -> handle|>]], kinds], "_Handle" -> handle]];
+                (* Don't delete tmpDir -- olean needed for lazy queries *)
+                res
+            ]
+            ,
+            OptionValue["PrepareEvaluation"]
+        ]
+        ,
         If[! MatchQ[result, _LeanEnvironment] && DirectoryQ[tmpDir], Quiet[DeleteDirectory[tmpDir, DeleteContents -> True]]]
     ]
 ]
@@ -3364,7 +3384,7 @@ LeanState[term_LeanTerm] := Block[{data = term[[1]], handle, name, result, state
         (* Native path: use Lean runtime *)
         result = Quiet[decodeWXF[$openGoalFn[handle, name]]];
         If[! AssociationQ[result], Return[$Failed]];
-        state = LeanState[<|"stateId" -> result["stateId"], "goals" -> (LeanGoal /@ result["goals"]), "goalCount" -> result["goalCount"], "_Handle" -> handle|>];
+        state = LeanState[<|"stateId" -> result["stateId"], "goals" -> (LeanGoal /@ result["goals"]), "goalCount" -> result["goalCount"], "_Handle" -> handle, "Tactics" -> {}|>];
         (* Auto-apply existing tactic if term has one *)
         tactic = Lookup[data, "_Tactic", None];
         If[MatchQ[tactic, _LeanTactic], state = tactic[state]];
@@ -3409,6 +3429,12 @@ LeanState /: LeanState[data_Association][prop_String] := Switch[ prop,
     "Complete",
         Lookup[data, "goalCount", 0] === 0
     ,
+    "Tactics",
+        Lookup[data, "Tactics", {}]
+    ,
+    "Axioms",
+        Lookup[data, "Axioms", Missing["NotChecked"]]
+    ,
     "StateId",
         Lookup[data, "stateId", None]
     ,
@@ -3421,6 +3447,9 @@ LeanState /: LeanState[data_Association][prop_String] := Switch[ prop,
 LeanGoal /: LeanGoal[data_Association][prop_String] := Switch[ prop,
     "Target",
         Lookup[data, "target", "?"]
+    ,
+    "Case",
+        Lookup[data, "case", None]
     ,
     "TargetExpr",
         Lookup[data, "targetExpr", None]
@@ -3579,7 +3608,7 @@ LeanTactic /: LeanTactic[tac_String][state_LeanState] := applyTacticStr[tac, sta
 
 (* Structured form: LeanTactic["exact", term][state] -- serialize first *)
 
-LeanTactic /: LeanTactic[tag_String, args___][state_LeanState] := applyTacticStr[StringTrim[tacticSource[LeanTactic[tag, args]]], state]
+LeanTactic /: LeanTactic[tag_String, args__][state_LeanState] := applyTacticLT[LeanTactic[tag, args], state]
 
 (* Sequence form: LeanTactic[{t1, t2, ...}][state] *)
 
@@ -3604,13 +3633,33 @@ applyTacticStr[tac_String, state_LeanState, head_ : LeanTactic] := Block[{data =
         If[StringQ[result], Message[head::err, StringDelete[result, StartOfString ~~ "ERROR: "]]];
         $Failed
         ,
-        LeanState[<|"stateId" -> result["stateId"], "goals" -> (LeanGoal /@ result["goals"]), "goalCount" -> result["goalCount"], "_Handle" -> handle|>]
+        LeanState[
+            <|
+                "stateId" -> result["stateId"],
+                "goals" -> (LeanGoal /@ result["goals"]),
+                "goalCount" -> result["goalCount"],
+                "_Handle" -> handle,
+                "Tactics" -> Append[Lookup[data, "Tactics", {}], LeanTactic[tac]],
+                "Axioms" -> If[result["goalCount"] === 0, Lookup[result, "axioms", Missing["NotChecked"]], Missing["OpenGoals"]]
+            |>
+        ]
     ]
 ]
 
-applyTacticLT[tac_LeanTactic, state_LeanState] := applyTacticStr[StringTrim[tacticSource[tac]], state]
+applyTacticLT[LeanTactic[items_List], state_LeanState] := LeanTactic[items][state]
+
+applyTacticLT[LeanTactic[text_String], state_LeanState] := applyTacticStr[text, state]
+
+applyTacticLT[tac : LeanTactic[_String, __], state_LeanState] := With[{source = tacticSource[tac]},
+    If[StringQ[source], applyTacticStr[StringTrim[source], state], applyTacticLT[$Failed, state]]
+]
 
 applyTacticLT[tac_String, state_LeanState] := applyTacticStr[tac, state]
+
+applyTacticLT[_, _LeanState] := (
+    Message[LeanTactic::err, "Expected a Lean tactic string or a structured tactic."];
+    $Failed
+)
 
 (* ---- MakeBoxes ---- *)
 

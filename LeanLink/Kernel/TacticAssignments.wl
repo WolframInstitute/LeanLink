@@ -7,7 +7,8 @@
    solves two occurrences of the same hole. *)
 
 tacticPrefixEnvironment[key_] := Block[{prelude = TypeTheoryEnvironment["Prelude"], library, seed, declarations},
-    declarations = TakeWhile[Normal[$environment], declarationKey[#] =!= key&];
+    If[AssociationQ[$exportPrefix] && key === $exportPrefix["Key"], Return[$exportPrefix["Seed"], Block]];
+    declarations = TakeWhile[$exportDeclarations, declarationKey[#] =!= key&];
     library = Normal[prelude];
     If[ Length[declarations] >= Length[library] && Take[declarations, Length[library]] === library,
         seed = prelude;
@@ -53,8 +54,8 @@ assignmentState[key_, script_, keepStates_] := Block[{seed = tacticPrefixEnviron
     {data, assigned, Normal[states]}
 ]
 
-assignmentCoreText[env_, term_, scope_] := Block[{WolframInstitute`TypeTheory`PackageScope`$exactReadBack = True, held},
-    held = WolframInstitute`TypeTheory`PackageScope`heldFromSyntax[WolframInstitute`TypeTheory`PackageScope`delaborate[env, <||>, term]];
+assignmentCoreText[env_, term_, scope_, context_ : <||>] := Block[{WolframInstitute`TypeTheory`PackageScope`$exactReadBack = True, held},
+    held = WolframInstitute`TypeTheory`PackageScope`heldFromSyntax[WolframInstitute`TypeTheory`PackageScope`delaborate[env, context, term]];
     heldLeanText[held, scope]
 ]
 
@@ -95,7 +96,42 @@ assignmentOrder[assignments_, root_] := Block[{pending = {root}, active = <||>, 
     Normal[order]
 ]
 
-renderTacticAssignments[data_, labels_] := Block[{assignments, goals, order, references = <||>, scope = <||>, lines, current, local, context, name, statement, term, step, action, note, part},
+(* The generated Boolean-equality axiom of a native decision belongs to
+   the original elaboration and is absent on a fresh import. Recompute the
+   decision on the checked proposition. No archived Origin string supplies
+   syntax, and the fresh assumptions must match the old ones by type. *)
+$stepDecisionName = RegularExpression["LeanLinkStep\\.request[0-9]+\\._native\\.(native_decide|decide)\\.ax_[0-9_]+"]
+
+applicationText[HoldComplete["of_decide_eq_true"], {proposition_, _, HoldComplete[assumption_String]}, scope_Association] /; TrueQ[$renderStepDecisions] && StringMatchQ[assumption, $stepDecisionName] := "(show " <> heldLeanText[proposition, scope] <> " from by " <> If[StringContainsQ[assumption, ".native_decide."], "native_decide", "decide +native"] <> ")"
+
+sameDecisionTypesQ[expected_, actual_] := Block[{remaining = actual, i},
+    If[Length[expected] =!= Length[actual], Return[False, Block]];
+    Do[
+        i = SelectFirst[Range[Length[remaining]], replayEqualQ[$environment, type, remaining[[#]]]&, None];
+        If[i === None, Return[False, Block]];
+        remaining = Delete[remaining, i]
+        ,
+        {type, expected}
+    ];
+    remaining === {}
+]
+
+checkStepDecisions[compiled_, key_, axioms_, needed_] := Block[{original, actual, types, fresh, $goalAliases},
+    If[! KeyExistsQ[$exportProofStates, key], Return[Null, Block]];
+    original = DeleteDuplicates[Cases[
+        First[$exportProofStates[key]]["Assignments"],
+        WolframInstitute`TypeTheory`PackageScope`constantReference[held : HoldComplete[n_String], _] /; StringMatchQ[n, $stepDecisionName] :> held,
+        Infinity
+    ]];
+    If[original === {}, Return[Null, Block]];
+    actual = Select[axioms, StringStartsQ[#, leanName[key] <> "._native." ~~ ("native_decide." | "decide.")]&];
+    $goalAliases = goalExportNames[needed, TypeTheoryEnvironment["Prelude"]];
+    types = Function[name, WolframInstitute`TypeTheory`PackageScope`constantRecord[$environment, name]["Type"]] /@ original;
+    fresh = withImportState[extractHandle[compiled], fieldTerm[#, "Type"]& /@ actual];
+    If[! sameDecisionTypesQ[types, fresh], bridgeFailure["TacticDecisionChanged", "The native decisions for `1` have different computation assumptions.", {First[key]}]]
+]
+
+renderTacticAssignments[data_, labels_] := Block[{$renderStepDecisions = True, assignments, goals, order, references = <||>, scope = <||>, lines, current, local, context, name, statement, term, step, action, note, part},
     goals = data["Metavariables"];
     assignments = data["Assignments"];
     order = Select[assignmentOrder[assignments, data["Root"]], KeyExistsQ[goals, #]&];
@@ -130,12 +166,12 @@ renderTacticAssignments[data_, labels_] := Block[{assignments, goals, order, ref
 (* Always rerun the recorded tactics with the target absent. Prefer the
    familiar Lean commands when the script has that form. More general
    scripts export the checked assignments from exactly the same run. *)
-tacticScriptText[key_, tactics_] := Block[{direct, data, labels, states, text},
-    direct = ! TrueQ[$assignmentSyntax] && AllTrue[tactics, supportedExportTacticQ] && Count[tactics, TypeTheoryTactic["Induction", ___]] <= 1;
+tacticScriptText[key_, tactics_] := Block[{direct, data, labels, states, text, authored = issuedScript[key, tactics]},
+    direct = ! TrueQ[$assignmentSyntax] && AllTrue[authored, supportedExportTacticQ];
     If[! KeyExistsQ[$exportProofStates, key], AssociateTo[$exportProofStates, key -> assignmentState[key, tactics, direct]]];
     {data, labels, states} = $exportProofStates[key];
     If[ direct,
-        text = catchBridgeFailure[renderLeanTactics[states, tactics]];
+        text = catchBridgeFailure[renderLeanTactics[states, authored]];
         If[StringQ[text], Return[text, Block]];
         If[! MatchQ[text, Failure["UnsupportedTacticArgument" | "UnsupportedTypeTheoryTactic", _]], Throw[text, $bridgeTag]]
     ];

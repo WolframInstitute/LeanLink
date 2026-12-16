@@ -51,12 +51,88 @@ VerificationTest[
         StringQ[source]
         && StringFreeQ[source, "sorry"]
         && StringContainsQ[source, "let leanLinkGoal"]
-        && AllTrue[{"Cases", "Have", "Change", "Generalize", "Intuitionistic", "Classical", "Ring", "Automatic", "FindProof"}, StringContainsQ[source, "  " <> # <> "\n"]&]
+        && AllTrue[{"cases h", "case intro hp hq =>", "have copy : p := by", "change (Eq n n)", "revert n"}, StringContainsQ[source, #]&]
+        && AllTrue[{"Intuitionistic", "Classical", "Ring", "Automatic", "FindProof"}, StringContainsQ[source, "  " <> # <> "\n"]&]
     ]
     ,
     True
     ,
     TestID -> "TypeTheory-assignments-export-elimination-local-steps-and-search-results-to-Lean"
+]
+
+VerificationTest[
+    Block[{proof, env, source},
+        proof = TypeTheoryProof[
+            ForAll[{Typed[p, TypeUniverse[0]], Typed[q, TypeUniverse[0]]}, Implies[Or[And[p, q], And[q, p]], And[p, q]]]
+            ,
+            $assignmentPrelude
+            ,
+            {
+                "Introduce"[p, q, h],
+                "Cases"[h],
+                "Introduce"[a],
+                "Cases"[a],
+                "Introduce"[hp, hq],
+                "Constructor",
+                "Exact"[hp],
+                "Exact"[hq],
+                "Introduce"[a],
+                "Cases"[a],
+                "Introduce"[hq, hp],
+                "Constructor",
+                "Exact"[hp],
+                "Exact"[hq]
+            }
+        ];
+        If[! MatchQ[proof, _TypeTheoryProof] || proof["Goals"] =!= {}, Return[False, Block]];
+        env = TypeTheoryEnvironment[$assignmentPrelude, {TypeTheoryTheorem[NestedCases, proof]}];
+        source = TypeTheoryToLean[env, NestedCases, "ProofStyle" -> "Tactics"];
+        StringQ[source]
+        && StringFreeQ[source, "sorry" | "let leanLinkGoal"]
+        && StringContainsQ[source, "case inl a =>\n    cases a\n    case intro hp hq =>"]
+        && StringContainsQ[source, "case inr a =>\n    cases a\n    case intro hq hp =>"]
+        && StringCount[source, "exact hp\n      exact hq"] === 2
+    ]
+    ,
+    True
+    ,
+    TestID -> "Nested-eliminations-bind-names-separately-in-each-sibling"
+]
+
+VerificationTest[
+    Block[{proof, env, source},
+        proof = TypeTheoryProof[
+            ForAll[{Typed[n, NonNegativeIntegers], Typed[m, NonNegativeIntegers]}, And[0 + n == n, 0 + m == m]]
+            ,
+            $assignmentPrelude
+            ,
+            {
+                "Introduce"[n, m],
+                "Constructor",
+                "Induction"[n],
+                "Reflexivity",
+                "Introduce"[k],
+                "Introduce"[ih],
+                "Exact"["equalityCongruence"["successor", ih]],
+                "Induction"[m],
+                "Reflexivity",
+                "Introduce"[k, ih],
+                "Exact"["equalityCongruence"["successor", ih]]
+            }
+        ];
+        If[! MatchQ[proof, _TypeTheoryProof] || proof["Goals"] =!= {}, Return[False, Block]];
+        env = TypeTheoryEnvironment[$assignmentPrelude, {TypeTheoryTheorem[SiblingInductions, proof]}];
+        source = TypeTheoryToLean[env, SiblingInductions, "ProofStyle" -> "Tactics"];
+        StringQ[source]
+        && StringFreeQ[source, "sorry" | "let leanLinkGoal" | "intro k"]
+        && StringCount[source, "case succ k ih =>"] === 2
+        && StringContainsQ[source, "induction n\n  case zero =>"]
+        && StringContainsQ[source, "induction m\n  case zero =>"]
+    ]
+    ,
+    True
+    ,
+    TestID -> "Two-inductions-with-independent-open-siblings-and-split-introductions"
 ]
 
 VerificationTest[

@@ -32,6 +32,10 @@ Get[FileNameJoin[{DirectoryName[$InputFileName], "TacticReplay.wl"}]]
 
 Get[FileNameJoin[{DirectoryName[$InputFileName], "TacticAssignments.wl"}]]
 
+Get[FileNameJoin[{DirectoryName[$InputFileName], "TacticGoals.wl"}]]
+
+Get[FileNameJoin[{DirectoryName[$InputFileName], "TacticStep.wl"}]]
+
 (* === Failures === *)
 
 bridgeFailure[tag_String, template_String, parameters_List] := Throw[Failure[tag, <|"MessageTemplate" -> template, "MessageParameters" -> parameters|>], $bridgeTag]
@@ -558,6 +562,8 @@ placeholderLevels[n_Integer] := LeanLevelParam /@ placeholderNames[n]
 
 (* === Declarations === *)
 
+constantName[name_String] /; AssociationQ[$goalAliases] && KeyExistsQ[$goalAliases, name] := First[$goalAliases[name]]
+
 constantName[name_String] := If[constantKind[name] === "recursor", recursorConstantName[name], name]
 
 recursorConstantName[name_String] := Replace[
@@ -631,6 +637,15 @@ $leanNatOperations = <|
     "Nat.beq" -> "Equal",
     "Nat.ble" -> "LessEqual"
 |>
+
+(* A TypeTheory goal can already have a natural number type and some
+   operations. Never replace its registrations. Lean's other definitions
+   are checked as usual, with any new role on the existing type. *)
+natOperationRegistration[name_String] /; AssociationQ[$goalAliases] && KeyExistsQ[$goalAliases, "Nat"] := Block[{role},
+    role = Lookup[$leanNatOperations, name, None];
+    If[role === None || ! natOperationsQ[] || MemberQ[$goalNatRoles, role], Return[{}, Block]];
+    {Construct[TypeTheoryNaturalNumbers, constantName["Nat"], constantName["Nat.zero"], constantName["Nat.succ"], Association[role -> name]]}
+]
 
 natOperationRegistration[name_String] := If[ KeyExistsQ[$leanNatOperations, name] && natOperationsQ[],
     With[{role = $leanNatOperations[name]},
@@ -1062,19 +1077,20 @@ leanCoreNode[LeanProj[structure_String, index_Integer, term_]] := Construct[core
 (* a string literal is String.ofList of its characters, as in the surface syntax below *)
 leanCoreNode[LeanLitStr[string_String]] := With[{application = coreHead["application"], char = coreConstant["Char"]},
     Construct[
-        application,
+        application
+        ,
         coreConstant["String.ofList"]
         ,
         Fold[
             Function[{list, code},
                 Construct[
                     application,
-                    Construct[application, Construct[application, coreHead["constantReference"][HoldComplete["List.cons"], {0}], char], Construct[application, coreConstant["Char.ofNat"], coreHead["naturalLiteral"][code]]],
+                    Construct[application, Construct[application, coreConstant["List.cons", {0}], char], Construct[application, coreConstant["Char.ofNat"], coreHead["naturalLiteral"][code]]],
                     list
                 ]
             ]
             ,
-            Construct[application, coreHead["constantReference"][HoldComplete["List.nil"], {0}], char]
+            Construct[application, coreConstant["List.nil", {0}], char]
             ,
             Reverse[ToCharacterCode[string]]
         ]
@@ -1083,7 +1099,7 @@ leanCoreNode[LeanLitStr[string_String]] := With[{application = coreHead["applica
 
 leanCoreNode[other_] := bridgeFailure["UnsupportedExpression", "`1` contains `2`, which the bridge cannot translate.", {$currentConstant, Short[other]}]
 
-coreConstant[name_String] := coreHead["constantReference"][HoldComplete[name], {}]
+coreConstant[name_String, levels_ : {}] := coreHead["constantReference"][HoldComplete @@ {constantName[name]}, levels]
 
 coreBinder[binder_String] := Replace[binder, {"default" -> "Explicit", "implicit" -> "Implicit", "instImplicit" -> "InstanceImplicit", "strictImplicit" -> "StrictImplicit", _ -> "Implicit"}]
 
@@ -1094,6 +1110,8 @@ coreLevel[LeanLevelSucc[level_]] := coreHead["normalizeLevel"][coreHead["levelSu
 coreLevel[LeanLevelMax[first_, second_]] := coreHead["normalizeLevel"][coreHead["levelMaximum"][coreLevel[first], coreLevel[second]]]
 
 coreLevel[LeanLevelIMax[first_, second_]] := coreHead["normalizeLevel"][coreHead["levelImpredicativeMaximum"][coreLevel[first], coreLevel[second]]]
+
+coreLevel[LeanLevelParam[name_String]] /; AssociationQ[$goalUniverses] && KeyExistsQ[$goalUniverses, name] := coreHead["levelParameter"][$goalUniverses[name]]
 
 coreLevel[LeanLevelParam[name_String]] := coreHead["levelParameter"][HoldComplete[name]]
 
@@ -1438,6 +1456,9 @@ TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPa
     $exportProofStyle = OptionValue["ProofStyle"],
     $assignmentSyntax = False,
     $exportProofStates = <||>,
+    $exportPrefix = None,
+    $exportDeclarations,
+    $exportTacticContext = OptionValue["LeanEnvironment"],
     $preludeLeanNames = $preludeLeanNames,
     leanEnvironment = OptionValue["LeanEnvironment"],
     needed,
@@ -1448,9 +1469,11 @@ TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPa
     If[! MemberQ[{"Terms", "Tactics"}, $exportProofStyle], bridgeFailure["InvalidProofStyle", "Use \"Terms\" or \"Tactics\" for \"ProofStyle\", not `1`.", {$exportProofStyle}]];
     If[! MatchQ[leanEnvironment, None | _LeanEnvironment], bridgeFailure["InvalidLeanEnvironment", "Give a LeanEnvironment or None for \"LeanEnvironment\".", {}]];
     If[$exportProofStyle === "Tactics" && AnyTrue[names, replayedTheoremQ[environment, #]&], Return[exportReplayedTheorems[environment, names, leanEnvironment], Block]];
-    declarations = Normal[environment];
     prelude = TypeTheoryEnvironment["Prelude"];
-    $typeTheoryLibraryNames = typeTheoryLibraryNames[];
+    $typeTheoryLibraryNames = typeTheoryLibraryNames[environment, prelude];
+    If[Length[names] === 1 && $exportProofStyle === "Tactics", $exportPrefix = liveStepPrefix[environment, First[names]]];
+    declarations = If[AssociationQ[$exportPrefix], Append[Normal[$exportPrefix["Base"]], WolframInstitute`TypeTheory`PackageScope`declarationOf[environment, $exportPrefix["Key"], "Exact"]], Normal[environment]];
+    $exportDeclarations = declarations;
     (* In a tactic proof Lean infers the implicit arguments of congrArg. Keep the
        explicit proof and its own argument order in the term exporter. *)
     If[ $exportProofStyle === "Tactics",
@@ -1477,17 +1500,18 @@ TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPa
             Function[key, KeyExistsQ[$preludeLeanNames, ownerKey[key]] && FreeQ[key, InductiveRecursor]]
         ]
     ];
+    If[TrueQ[$renderGoal], $goalAliases = goalExportNames[needed, prelude]];
     source = declarationSource[needed];
     If[ $exportProofStyle === "Tactics" && needed =!= {},
         theorems = Select[needed, MatchQ[$declarationIndex[#], _TypeTheoryTheorem]&];
-        verdict = catchBridgeFailure[verifyTacticExport[source, leanEnvironment, theorems]];
+        verdict = catchBridgeFailure[verifyTacticExport[source, leanEnvironment, theorems, needed]];
         If[ MatchQ[verdict, Failure["LeanTacticSyntax", _]],
             (* Lean can infer different implicit arguments for surface tactics.
                Keep the individual assignments and write their arguments
                explicitly. A failed axiom or kernel audit is always final. *)
             $assignmentSyntax = True;
             source = declarationSource[needed];
-            verifyTacticExport[source, leanEnvironment, theorems]
+            verifyTacticExport[source, leanEnvironment, theorems, needed]
             ,
             If[FailureQ[verdict], Throw[verdict, $bridgeTag]]
         ]
@@ -1592,6 +1616,16 @@ $typeTheoryLibraryNames = <||>
    environment's and the others', which TypeTheory lists in the failure for a name it has no environment for; made
    once in a session *)
 
+(* A goal over the prelude and user symbols needs no other library.
+   An installation without saved environments would otherwise have to
+   build every TypeTheory library just to classify the string names. *)
+typeTheoryLibraryNames[env_, prelude_] := Block[{strings = Select[Keys[env], StringQ], known = Select[Keys[prelude], StringQ]},
+    If[SubsetQ[known, strings], Return[AssociationMap[True&, strings], Block]];
+    With[{library = If[StringQ[First[env]["LibraryName"]], First[env], First[env]["Library"]]},
+        If[MatchQ[library, _Symbol] && StringQ[library["LibraryName"]], AssociationMap[True&, Select[Keys[TypeTheoryEnvironment[library]], StringQ]], typeTheoryLibraryNames[]]
+    ]
+]
+
 typeTheoryLibraryNames[] := typeTheoryLibraryNames[] = Association @ Thread[
     Select[DeleteDuplicates[Catenate[Keys /@ Select[TypeTheoryEnvironment /@ libraryEnvironmentNames[], ! FailureQ[#]&]]], StringQ] -> True
 ]
@@ -1627,8 +1661,15 @@ visitDeclaration[key_HoldComplete] := Block[{owner = ownerKey[key]},
     ]
 ]
 
+(* Annotations and held tactics can contain arbitrary metadata. In
+   particular a Refine telescope is a list of Associations, even when
+   the proof has no mathematical dependency on the Association type. *)
+(* A local value can be the sole reference to an exported declaration.
+   Include it even when the ordinary display form has erased the let. *)
+mentionedConstants[TypeTheoryAxiom[LeanLinkGoalProbe, _, ___]] /; TrueQ[$interactiveHeader] && $stepTelescope =!= None := DeleteDuplicates[Cases[$stepTelescope, WolframInstitute`TypeTheory`PackageScope`constantReference[name_HoldComplete, _] :> ownerKey[name], {0, Infinity}]]
+
 mentionedConstants[declaration_] := DeleteDuplicates[Cases[
-    declaration,
+    Replace[declaration, TypeTheoryTheorem[name_, statement_, proof_, ___] :> HoldComplete[name, statement, proof]],
     name : (_Symbol | _String | InductiveRecursor[_] | InductiveRecursor[_, _Integer]) /; KeyExistsQ[$environment, name] :> ownerKey[HoldComplete[name]],
     {0, Infinity},
     Heads -> True
@@ -1681,7 +1722,11 @@ freshIdentifier[key_HoldComplete, scope_Association] := Block[{base = StringRepl
 (* === Declarations as Lean source === *)
 
 declarationText[TypeTheoryAxiom[name_, type_, options___]] := Block[{$universeNames = universeNames[HoldComplete[options]]},
-    "axiom " <> leanName[HoldComplete[name]] <> universeSuffix[] <> " : " <> leanText[type, <||>]
+    "axiom "
+    <> leanName[HoldComplete[name]]
+    <> universeSuffix[]
+    <> " : "
+    <> If[TrueQ[$interactiveHeader] && HoldComplete[name] === HoldComplete[LeanLinkGoalProbe] && $stepTelescope =!= None, stepTelescopeText[$environment, $stepTelescope], leanText[type, <||>]]
 ]
 
 (* an instance of a class is Lean's instance too, and an opaque definition Lean's opaque *)
@@ -1778,7 +1823,9 @@ leanText[Part[structure_, index_Integer], scope_Association] := "(" <> leanText[
 (* levelText puts a compound level in parentheses itself *)
 leanText[TypeUniverse[level_], scope_Association] := Replace[levelText[level], {"0" -> "Prop", "1" -> "Type", other_ :> "Sort " <> other}]
 
-leanText[n_Integer, scope_Association] := "(" <> ToString[n] <> " : Nat)"
+(* Re-elaborating a literal nested in OfNat.ofNat as source notation
+   would add another instance and another literal at every step. *)
+leanText[n_Integer, scope_Association] := If[TrueQ[$interactiveHeader], "(nat_lit " <> IntegerString[n] <> ")", "(" <> ToString[n] <> " : Nat)"]
 
 leanText[Construct[head_, arguments___], scope_Association] := applicationText[HoldComplete[head], HoldComplete /@ Unevaluated[{arguments}], scope]
 
@@ -1795,6 +1842,13 @@ leanText[other_, scope_Association] := bridgeFailure["UnsupportedTerm", "`1` can
 heldLeanText[HoldComplete[term_], scope_Association] := leanText[term, scope]
 
 (* a constant or a variable takes @; any other head is parenthesized *)
+
+(* Lean tactics such as omega recognize the overloaded arithmetic
+   operations. Use the same notation as the user's proof, then compare
+   its elaborated proposition with the original TypeTheory goal. *)
+$naturalOperations = <|HoldComplete[Plus] -> "+", HoldComplete[Times] -> "*", HoldComplete[Subtract] -> "-", HoldComplete[Power] -> "^"|>
+
+applicationText[head_HoldComplete, {x_, y_}, scope_Association] /; (TrueQ[$renderGoal] || ($exportProofStyle === "Tactics" && ! TrueQ[$assignmentSyntax])) && KeyExistsQ[$naturalOperations, head] && ! KeyExistsQ[scope, head] := "((" <> heldLeanText[x, scope] <> " : Nat) " <> $naturalOperations[head] <> " (" <> heldLeanText[y, scope] <> " : Nat))"
 
 applicationText[head_HoldComplete, arguments_List, scope_Association] := "(" <> headText[head, scope] <> StringJoin[Function[argument, " " <> argumentText[argument, scope]] /@ arguments] <> ")"
 

@@ -13,7 +13,7 @@ LeanToTypeTheory::usage = "LeanToTypeTheory[env, name] imports the Lean constant
 
 LeanTacticsToTypeTheory::usage = "LeanTacticsToTypeTheory[source, proof] translates a supported sequence of Lean tactics and returns the TypeTheoryTactic list after replay closes the TypeTheoryProof proof.\nLeanTacticsToTypeTheory[File[path], {first, last}, proof] reads the specified lines of a Lean source file.\nLeanTacticsToTypeTheory[term, proof] reads the authored by proof of a LeanTerm.\nLeanTacticsToTypeTheory[env, name] gives the tactics checked by LeanTacticReplay[env, name].\nLeanTacticsToTypeTheory[object] gives the checked tactics of the final goal of an equational ProofObject."
 
-LeanTacticReplay::usage = "LeanTacticReplay[env, name] checks the assignments of a Lean tactic proof in TypeTheory and gives its proof, recorded tactics, checked environment and source trace.\nLeanTacticReplay[env, {name1, name2, ...}] checks several theorems together.\nLeanTacticReplay[env, All] checks the visible theorem tactic proofs of the directly imported modules.\nLeanTacticReplay[term] checks the tactic proof of a LeanTerm.\nLeanTacticReplay[proof] checks the derived equations of an equational ProofObject in Lean and TypeTheory and gives the links to the original proof steps."
+LeanTacticReplay::usage = "LeanTacticReplay[proof, script] checks a Lean by block against the fresh TypeTheoryProof proof and returns the checked proof, tactics, environment and Lean source.\nLeanTacticReplay[proof, LeanTactic[commands]] checks a sequence of Lean tactics, such as the commands from state[\"Tactics\"].\nLeanTacticReplay[env, name] checks the assignments of a Lean tactic proof in TypeTheory and gives its proof, recorded tactics, checked environment and source trace.\nLeanTacticReplay[env, {name1, name2, ...}] checks several theorems together.\nLeanTacticReplay[env, All] checks the visible theorem tactic proofs of the directly imported modules.\nLeanTacticReplay[term] checks the tactic proof of a LeanTerm.\nLeanTacticReplay[proof] checks the derived equations of an equational ProofObject in Lean and TypeTheory and gives the links to the original proof steps."
 
 TypeTheoryToLean::usage = "TypeTheoryToLean[env, name] gives Lean source declaring the constant name of the TypeTheoryEnvironment env, with every constant it depends on that Lean does not have, for LeanImportString to compile and Lean's kernel to check.\nTypeTheoryToLean[env, {name1, name2, ...}] gives the source for several constants.\nTypeTheoryToLean[env, names, \"ProofStyle\" -> \"Tactics\"] renders supported recorded tactics and checks the resulting source in Lean. Give \"LeanEnvironment\" -> lean to inherit a Lean environment's imports.\nTypeTheoryToLean[env, object] rechecks an equational ProofObject against its recorded declarations and gives the Lean source."
 
@@ -35,6 +35,15 @@ LeanTacticsToTypeTheory[arguments___] := withTypeTheoryBridge[LeanTacticsToTypeT
 
 LeanTacticReplay[arguments___] := withTypeTheoryBridge[LeanTacticReplay[arguments]]
 
+(* Leave TypeTheory unloaded until a real proof is supplied. *)
+leanLinkProofQ[head_Symbol[_Association]] := Context[head] === "WolframInstitute`TypeTheory`" && SymbolName[head] === "TypeTheoryProof"
+
+leanLinkProofQ[_] := False
+
+LeanTactic /: LeanTactic[tag_String, args___][proof_ ? leanLinkProofQ, opts___Rule] := withTypeTheoryBridge[applyLeanStep[proof, LeanTactic[tag, args], opts]]
+
+LeanTactic /: LeanTactic[steps_List][proof_ ? leanLinkProofQ, opts___Rule] := withTypeTheoryBridge[applyLeanSteps[proof, steps, opts]]
+
 (* The translation file replaces these definitions, so the call is made again once it is read. *)
 
 SetAttributes[withTypeTheoryBridge, HoldFirst]
@@ -54,12 +63,15 @@ withTypeTheoryBridge[call_] := If[ TrueQ[loadTypeTheoryBridge[]],
 
 (* TypeTheory goes on $ContextPath, since the bridge's results are TypeTheory objects *)
 
-loadTypeTheoryBridge[] := If[ PacletFind["WolframInstitute/TypeTheory"] === {},
+(* LeanTactic stays in LeanLink even after the typed overload is live.
+   Reloading the translation on every call would discard earlier steps. *)
+$typeTheoryBridgeLoaded = False
+
+loadTypeTheoryBridge[] := TrueQ[$typeTheoryBridgeLoaded] || If[ PacletFind["WolframInstitute/TypeTheory"] === {},
     False
     ,
     Needs["WolframInstitute`TypeTheory`"];
-    Get[$typeTheoryTranslationFile];
-    True
+    If[Get[$typeTheoryTranslationFile] === $Failed, False, $typeTheoryBridgeLoaded = True]
 ]
 
 End[];

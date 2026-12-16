@@ -36,19 +36,32 @@ VerificationTest[
 ]
 
 VerificationTest[
-    Block[{file = FileNameJoin[{CreateDirectory[], "steps.tte"}], opened, script, source},
+    Block[{file = FileNameJoin[{CreateDirectory[], "steps.tte"}], opened, script, source, original},
         WithCleanup[
             Export[file, $transitiveReplay["Environment"]];
             opened = TypeTheoryEnvironment[File[file], "Check" -> True];
             script = opened["FinalGoal"]["Tactics"];
+            original = Information[TypeTheoryTerm["FinalGoal", opened], "Annotation"]["LeanLink"]["InputProof"];
             source = TypeTheoryToLean[opened, $transitiveObject];
-            {TrueQ[Information[opened, "Provenance"]["Checked"]], script === $transitiveReplay["Tactics"], source === $transitiveReplay["Source"], StringFreeQ[source, "sorry"]}
+            {
+                TrueQ[Information[opened, "Provenance"]["Checked"]]
+                ,
+                script === $transitiveReplay["Tactics"]
+                ,
+                source === $transitiveReplay["Source"]
+                ,
+                original === With[{input = $transitiveObject},
+                    HoldComplete[input]
+                ]
+                ,
+                StringFreeQ[source, "sorry"]
+            }
             ,
             DeleteDirectory[DirectoryName[file], DeleteContents -> True]
         ]
     ]
     ,
-    {True, True, True, True}
+    {True, True, True, True, True}
     ,
     TestID -> "A-full-tte-retains-recorded-tactics-and-the-graph-rechecks-in-Lean"
 ]

@@ -22,7 +22,7 @@ LeanTacticsToTypeTheory[lean_LeanEnvironment, name_String, opts : OptionsPattern
    evaluated from an environment's annotations or recorded tactics. *)
 SetAttributes[withEquationProof, HoldRest]
 
-withEquationProof[object_, action_] := catchBridgeFailure @ Block[{symbolic = ProofToLean[object], source, lean, names, $replayEquationLinks},
+withEquationProof[object_, action_] := catchBridgeFailure @ Block[{symbolic = ProofToLean[object], source, lean, names, $replayEquationLinks, $replayEquationInput = HoldComplete[object]},
     If[FailureQ[symbolic], Throw[symbolic, $bridgeTag]];
     If[! MatchQ[symbolic, _LeanEnvironment], bridgeFailure["EquationalProof", "Expected an equational ProofObject.", {}]];
     source = LeanExportString[symbolic];
@@ -86,6 +86,7 @@ LeanTacticReplay[lean_LeanEnvironment, names : All | {__String}, OptionsPattern[
     cone,
     origins,
     compared = <||>,
+    premises = None,
     shared,
     overlap,
     reference
@@ -157,14 +158,20 @@ LeanTacticReplay[lean_LeanEnvironment, names : All | {__String}, OptionsPattern[
                     AssociateTo[compared, AssociationMap[True&, overlap]]
                 ]
             ];
-            seed = checkedReplayDependencies[seed, cone, todo];
-            (* Independent Refine proofs all start in the same checked
-               environment. Check their declarations as one batch. A step
-               lemma proof also introduces definitions of its own. *)
+            If[ seed === Automatic && ! AssociationQ[$goalAliases],
+                seed = replayPremises[h, cone, todo];
+                premises = {cone, seed}
+                ,
+                seed = checkedReplayDependencies[seed, cone, todo]
+            ];
+            (* Admit each group of independent theorems only after all of
+               their steps have been checked. StepLemmas can extend the
+               shared seed with definitions, never with a sibling theorem. *)
             peers = <||>;
             Do[
                 prepared = prepareReplay[seed, records[name], terms[name], method, sources[terms[name]["Module"]]];
-                If[prepared["Method"] === "Refine", AssociateTo[peers, name -> prepared], seed = declareReplays[prepared["Proof"]["Environment"], <|name -> prepared|>]];
+                seed = prepared["Proof"]["Environment"];
+                AssociateTo[peers, name -> prepared];
                 AssociateTo[results, name -> prepared]
                 ,
                 {name, ready}
@@ -172,6 +179,7 @@ LeanTacticReplay[lean_LeanEnvironment, names : All | {__String}, OptionsPattern[
             If[peers =!= <||>, seed = declareReplays[seed, peers]];
             todo = Select[todo, ! KeyExistsQ[results, #]&]
         ];
+        If[ListQ[premises], rememberPremises[h, premises]];
         origins = Replace[handleInfo[h, "ReplayOrigins"], None -> <||>];
         $handleSource[h, "ReplayOrigins"] = Join[origins, #["Annotation"]["LeanLink"]["SourceHash"]& /@ results];
         <|"Environment" -> seed, "Proofs" -> KeyTake[results, selected]|>
@@ -313,6 +321,28 @@ replayConstants[trace_] := Union[
 
 replayDependencies[base_, roots_, absent_] := checkedReplayDependencies[base, If[roots === {}, {}, bridgeCone[roots]], absent]
 
+(* Only the first, target-free import is reusable, never a proof, a step
+   definition or a caller's seed. Keep at most one checked environment.
+   LeanFreeEnvironment drops the handle data. A new source import always
+   checks its own dependencies, even when it uses the same module name. *)
+$replaySeedOwner = None
+
+rememberPremises[h_, premises_] := (
+    If[liveEnvironmentQ[$replaySeedOwner] && $replaySeedOwner =!= h, $handleSource[$replaySeedOwner] = KeyDrop[$handleSource[$replaySeedOwner], "ReplayPremises"]];
+    $replaySeedOwner = h;
+    $handleSource[h, "ReplayPremises"] = premises
+)
+
+replayPremises[h_, cone_, absent_] := Block[{prior = handleInfo[h, "ReplayPremises"]},
+    If[ $recheckingHandle === h && MatchQ[prior, {_List, TypeTheoryEnvironment[_Symbol]}] && First[prior] === cone && Intersection[absent, cone] === {} && AllTrue[
+        absent,
+        ! KeyExistsQ[Last[prior], #]&
+    ],
+        Last[prior],
+        checkedReplayDependencies[Automatic, cone, absent]
+    ]
+]
+
 checkedReplayDependencies[base_, cone_, absent_] := Block[{seed, order, declarations, environment},
     If[Intersection[absent, cone] =!= {}, bridgeFailure["TacticTargetPresent", "The proof would import the target `1` as a dependency.", {Intersection[absent, cone]}]];
     If[MemberQ[cone, "sorryAx"], bridgeFailure["LeanAdmission", "An assignment depends on sorryAx.", {}]];
@@ -350,11 +380,16 @@ replayAction[proof_, tactic_, id_] := With[{after = tactic[proof]},
     after
 ]
 
-prepareReplay[env_, trace_, term_, requested_, source_] := Block[{name = trace["name"], $currentConstant = trace["name"], statement, levels = trace["universes"], result, proof, method, bytes, original, seed, steps, initial, annotation},
+prepareReplay[env_, trace_, term_, requested_, source_, goal_ : Automatic] := Block[{name = trace["name"], $currentConstant = trace["name"], statement, levels = trace["universes"], result, proof, method, bytes, original, seed, steps, initial, annotation},
     If[KeyExistsQ[env, name], bridgeFailure["TacticTargetPresent", "The theorem `1` must be absent before replay.", {name}]];
     statement = fieldTerm[name, "Type"];
     If[ ! replayEqualQ[env, statement, replayCore[trace["type"]]] || levels =!= universeParameters[name],
         bridgeFailure["TacticStatement", "The elaborated statement of `1` differs from the original Lean declaration.", {name}]
+    ];
+    If[ goal =!= Automatic,
+        If[! replayEqualQ[env, statement, goal["Statement"]], bridgeFailure["TacticStatement", "Lean proved a different proposition from the supplied TypeTheory goal.", {}]];
+        statement = goal["Statement"];
+        levels = First /@ goal["UniverseParameters"]
     ];
     initial = initialReplay[env, statement, levels];
     method = Replace[requested, Automatic :> If[MemberQ[initial["Properties"], "CoreGoals"], "Refine", "StepLemmas"]];
@@ -365,7 +400,7 @@ prepareReplay[env_, trace_, term_, requested_, source_] := Block[{name = trace["
             replayRefinements[initial, trace, original]
         ,
         "StepLemmas",
-            replayLemmas[env, statement, trace]
+            replayLemmas[env, statement, trace, levels]
     ];
     proof = result["Proof"];
     steps = result["Steps"];
@@ -385,23 +420,39 @@ prepareReplay[env_, trace_, term_, requested_, source_] := Block[{name = trace["
             "Axioms" -> term["Axioms"]
         |>
     |>;
-    If[AssociationQ[$replayEquationLinks] && KeyExistsQ[$replayEquationLinks, name], annotation["LeanLink", "ProofObject"] = $replayEquationLinks[name]];
+    If[ AssociationQ[$replayEquationLinks] && KeyExistsQ[$replayEquationLinks, name],
+        annotation["LeanLink", "ProofObject"] = $replayEquationLinks[name];
+        (* Save one inert copy of the input graph. Reading a .tte never
+           evaluates the object or any code in its metadata. *)
+        If[name === "FinalGoal", annotation["LeanLink", "InputProof"] = $replayEquationInput]
+    ];
     Join[term, <|"Name" -> name, "Method" -> method, "Proof" -> proof, "Tactics" -> proof["Tactics"], "Steps" -> steps, "Trace" -> trace, "Source" -> original, "Annotation" -> annotation|>]
 ]
 
+(* Reading a displayed declaration delaborates the whole proof. On large
+   case trees that can expand shared terms just to read back the tactics. *)
+recordedActionsQ[env_, name_, actions_] := KeyExistsQ[env, name] && Lookup[WolframInstitute`TypeTheory`PackageScope`constantRecord[env, HoldComplete[name]], "Tactics", None] === HoldComplete[actions]
+
 declareReplays[seed_, proofs_] := Block[{declarations, checked},
     declarations = KeyValueMap[
-        Function[{name, p}, Construct[TypeTheoryTheorem, name, tacticProofData[p["Proof"]]["Statement"], p["Proof"], "UniverseParameters" -> p["Trace"]["universes"], "Annotation" -> p["Annotation"]]],
+        Function[{name, p},
+            Construct[
+                TypeTheoryTheorem,
+                name,
+                tacticProofData[p["Proof"]]["Statement"],
+                p["Proof"],
+                "UniverseParameters" -> (First /@ tacticProofData[p["Proof"]]["UniverseParameters"]),
+                "Annotation" -> p["Annotation"]
+            ]
+        ]
+        ,
         proofs
     ];
     checked = TypeTheoryEnvironment[seed, declarations, Sequence @@ batchOptions[]];
     If[ ! MatchQ[checked, TypeTheoryEnvironment[_Symbol]],
         Throw[Failure["TacticDeclaration", <|"Names" -> Keys[proofs], "Reason" -> If[FailureQ[checked], First[checked], "InvalidEnvironment"]|>], $bridgeTag]
     ];
-    Do[
-        If[! KeyExistsQ[checked, name] || checked[name]["Tactics"] =!= proofs[name]["Tactics"], bridgeFailure["TacticDeclaration", "The checked tactics of `1` did not match the replay.", {name}]],
-        {name, Keys[proofs]}
-    ];
+    Do[If[! recordedActionsQ[checked, name, proofs[name]["Tactics"]], bridgeFailure["TacticDeclaration", "The checked tactics of `1` did not match the replay.", {name}]], {name, Keys[proofs]}];
     checked
 ]
 
@@ -420,7 +471,7 @@ stepLemmaTactic[cmd_, HoldComplete[arg_]] := TypeTheoryTactic[cmd, arg]
 (* A generated simplifier or closing rfl can lack a source range. Keep
    the raw event id and identify its nearest authored ancestor separately.
    Lean's anonymous syntax for a rewrite rule is a child of rewriteSeq. *)
-stepRecord[step_, events_, index_] := Block[{event = events[step["event"]], origin, kind, parent},
+stepRecord[step_, events_, index_] := Block[{event = events[step["event"]], origin, kind, parent, row},
     origin = event;
     While[! TrueQ[origin["original"]] && KeyExistsQ[events, origin["parent"]],
         parent = events[origin["parent"]];
@@ -429,7 +480,7 @@ stepRecord[step_, events_, index_] := Block[{event = events[step["event"]], orig
     ];
     kind = event["kind"];
     If[kind === "null" && KeyExistsQ[events, event["parent"]] && events[event["parent"]]["kind"] === "Lean.Parser.Tactic.rewriteSeq", kind = "Lean.Parser.Tactic.rwRule"];
-    <|
+    row = <|
         "Id" -> step["id"],
         "Case" -> Replace[step["case"], Null -> None],
         "Event" -> event["event"],
@@ -439,10 +490,16 @@ stepRecord[step_, events_, index_] := Block[{event = events[step["event"]], orig
         "Span" -> origin["span"],
         "Children" -> step["children"],
         "TacticIndex" -> index
-    |>
+    |>;
+    If[KeyExistsQ[step, "expansion"], row["Expansion"] = step["expansion"]];
+    If[KeyExistsQ[step, "mutual"], row["Mutual"] = step["mutual"]];
+    If[KeyExistsQ[step, "recursiveCalls"], row["RecursiveCalls"] = step["recursiveCalls"]];
+    row
 ]
 
-lemmaArgument[heads_, table_, id_] := Block[{pending = {id}, done = <||>, active = <||>, k, args},
+(* Evaluate sharing once, in dependency order. A value selected by a
+   nested tactic can itself require several subsidiary assignments. *)
+foldParameters[table_, roots_, combine_] := Block[{pending = roots, done = <||>, active = <||>, k, args},
     While[pending =!= {},
         k = First[pending];
         args = table[k]["parameters"];
@@ -451,7 +508,7 @@ lemmaArgument[heads_, table_, id_] := Block[{pending = {id}, done = <||>, active
                 pending = Rest[pending]
             ,
             AllTrue[args, KeyExistsQ[done, #]&],
-                AssociateTo[done, k -> (surfaceConstruct @@ Prepend[Lookup[done, args], heads[k]])];
+                AssociateTo[done, k -> combine[k, Lookup[done, args]]];
                 pending = Rest[pending]
             ,
             KeyExistsQ[active, k],
@@ -462,18 +519,66 @@ lemmaArgument[heads_, table_, id_] := Block[{pending = {id}, done = <||>, active
                 pending = Join[args, pending]
         ]
     ];
-    done[id]
+    done
 ]
 
-replayLemmas[env_, statement_, trace_] := Block[{
+lemmaArgument[heads_, table_, id_] := foldParameters[table, {id}, Function[{k, arguments}, surfaceConstruct @@ Prepend[arguments, heads[k]]]][id]
+
+replayParameterOrder[table_, ids_] := Keys[foldParameters[table, ids, Function[{k, args}, k]]]
+
+(* A by-block can compute data used by a later, dependently typed
+   application. For example, Fin.ext h is well typed for the particular
+   index supplied by «by exact i», not an arbitrary value of Fin n.
+   Check the inner value independently and use its definition in the
+   enclosing assignment. Propositional premises stay ordinary subgoals. *)
+inlineValues[env_, steps_] := Block[{candidates, byID, entry, type, sort},
+    candidates = DeleteDuplicates[Catenate[Lookup[steps, "inlined"]]];
+    If[candidates === {}, Return[{}, Block]];
+    byID = AssociationThread[Lookup[steps, "id"], steps];
+    Select[
+        candidates
+        ,
+        Function[id,
+            entry = byID[id];
+            type = replayCore[entry["target"]];
+            sort = WolframInstitute`TypeTheory`PackageScope`catchKernelFailure[WolframInstitute`TypeTheory`PackageScope`withKernelCaches[WolframInstitute`TypeTheory`PackageScope`sortLevel[env, <||>, type]]];
+            ! FailureQ[sort] && sort =!= 0
+        ]
+    ]
+]
+
+specializeRule[body_, {}, _] := body
+
+specializeRule[body_, {id_, rest___}, values_] := If[ KeyExistsQ[values, id],
+    specializeRule[WolframInstitute`TypeTheory`PackageScope`instantiateBoundVariable[body[[3]], values[id]], {rest}, values],
+    ReplacePart[body, 3 -> specializeRule[body[[3]], {rest}, values]]
+]
+
+specializeStep[entry_, values_] := Block[{args = entry["parameters"], remaining, prefix},
+    If[DisjointQ[args, Keys[values]], Return[entry, Block]];
+    remaining = Select[args, ! KeyExistsQ[values, #]&];
+    prefix = Intersection[Take[args, entry["dependencies"]], remaining];
+    Join[entry, <|"parameters" -> remaining, "dependencies" -> Length[prefix]|>]
+]
+
+ruleDeclaration[entry_, names_, levels_, values_] := Block[{args = entry["parameters"], value = replayCore[entry["lifted"]], type = replayCore[entry["liftedType"]]},
+    If[ ! DisjointQ[args, Keys[values]],
+        value = specializeRule[value, args, values];
+        type = specializeRule[type, args, values]
+    ];
+    Construct[TypeTheoryDefinition, names[entry["id"]], Typed[value, type], "UniverseParameters" -> levels]
+]
+
+replayLemmas[env_, statement_, trace_, levels_] := Block[{
     steps = trace["steps"],
     events = trace["events"],
-    levels = trace["universes"],
     ids,
     byID,
     byEvent,
     names,
     heads,
+    inputs,
+    values,
     declarations,
     targets,
     pending,
@@ -501,7 +606,22 @@ replayLemmas[env_, statement_, trace_] := Block[{
     If[! DuplicateFreeQ[Values[names]] || AnyTrue[Values[names], KeyExistsQ[env, #]&], bridgeFailure["TacticLemmaConflict", "A step name for `1` is already in use.", {trace["name"]}]];
     heads = stepLemmaHead[#, levels]& /@ names;
     targets = replayCore[#["target"]]& /@ byID;
-    declarations = Function[s, Construct[TypeTheoryDefinition, names[s["id"]], Typed[replayCore[s["lifted"]], replayCore[s["liftedType"]]], "UniverseParameters" -> levels]] /@ steps;
+    inputs = replayParameterOrder[byID, inlineValues[env, steps]];
+    values = AssociationMap[
+        Construct[
+            coreHead["constantReference"]
+            ,
+            With[{name = names[#]},
+                HoldComplete[name]
+            ]
+            ,
+            coreHead["levelParameter"] /@ (HoldComplete /@ levels)
+        ]&
+        ,
+        inputs
+    ];
+    declarations = ruleDeclaration[#, names, levels, values]& /@ Join[Lookup[byID, inputs], Select[steps, ! KeyExistsQ[values, #["id"]]&]];
+    If[inputs =!= {}, byID = specializeStep[#, values]& /@ byID];
     seed = TypeTheoryEnvironment[env, declarations, Sequence @@ batchOptions[]];
     If[ ! MatchQ[seed, TypeTheoryEnvironment[_Symbol]] || ! AllTrue[Values[names], KeyExistsQ[seed, #]&],
         Throw[Failure["TacticRuleRejected", <|"Name" -> trace["name"], "Reason" -> If[FailureQ[seed], First[seed], "MissingRule"]|>], $bridgeTag]
@@ -526,8 +646,39 @@ replayLemmas[env_, statement_, trace_] := Block[{
         Scan[Function[k, If[! KeyExistsQ[indices, k], AssociateTo[indices, k -> indices[id]]]], FixedPoint[Function[seen, Union[seen, Catenate[byID[#]["parameters"]& /@ seen]]], fixed]];
         pending = Join[rest, Rest[pending]]
     ];
+    Do[If[! KeyExistsQ[indices, input], AssociateTo[indices, input -> indices[SelectFirst[steps, MemberQ[#["children"], input]&]["id"]]]], {input, Reverse[inputs]}];
     result = Function[s, Join[stepRecord[s, byEvent, Lookup[indices, s["id"], None]], <|"Lemma" -> names[s["id"]]|>]] /@ steps;
     <|"Proof" -> proof, "Steps" -> result|>
+]
+
+(* A value computed by an inner by-block may itself use a checked
+   value. Give each input just the prefix of earlier lets it needs.
+   Positions in this prefix agree with positions in the outer goal. *)
+inlinePlan[_, {}] := <||>
+
+inlinePlan[table_, inputs_] := Block[{sizes = <||>},
+    foldParameters[
+        table
+        ,
+        inputs
+        ,
+        Function[{key, earlier},
+            With[{required = Max[0, earlier]},
+                If[ MemberQ[inputs, key],
+                    AssociateTo[sizes, key -> required];
+                    Length[sizes]
+                    ,
+                    required
+                ]
+            ]
+        ]
+    ];
+    sizes
+]
+
+inlineGoals[entry_, items_, sizes_, ids_] := Append[
+    MapThread[Function[{item, n}, inlineGoal[unpackTelescope[item, replayCore[item["target"]], 0], Take[items, n], Take[ids, n]]], {items, sizes}],
+    inlineGoal[entry, items, ids]
 ]
 
 replayRefinements[initial_, trace_, source_] /; ! MemberQ[initial["Properties"], "CoreGoals"] := bridgeFailure[
@@ -599,6 +750,10 @@ sameReplayRecordQ[env_, fresh_, name_] := Block[{a, b, fields = {"Kind", "Univer
 exportReplayedTheorems[env_, selected_, original_] := Block[{names = DeleteDuplicates[selected], origins, lean, h, modules, source, methods, replay, records, rules, last, result, fresh, project, compiled, $replayModuleChecks = <||>, term, tail, parts},
     If[! AllTrue[names, replayedTheoremQ[env, #]&], bridgeFailure["MixedTacticOrigins", "Export one group of source-backed theorems at a time.", {}]];
     origins = AssociationMap[Function[name, replayRecord[env, name]["Annotation"]["LeanLink"]], names];
+    If[ AnyTrue[Values[origins], KeyExistsQ[#, "Goal"]&],
+        If[Length[names] =!= 1, bridgeFailure["MixedTacticOrigins", "Export one proof of a TypeTheory goal at a time.", {}]];
+        Return[exportGoalProof[env, First[names], First[Values[origins]], original], Block]
+    ];
     methods = DeleteDuplicates[Lookup[Values[origins], "Method"]];
     If[! MatchQ[methods, {"Refine" | "StepLemmas"}], bridgeFailure["MixedTacticOrigins", "Export proofs checked by the same replay method together.", {}]];
     lean = originalLeanEnvironment[original, names, origins];
@@ -610,7 +765,9 @@ exportReplayedTheorems[env_, selected_, original_] := Block[{names = DeleteDupli
     With[{digest = Hash[source, "SHA256", "HexString"]},
         If[! AllTrue[names, origins[#]["SourceHash"] === digest&], bridgeFailure["TacticSourceChanged", "The source differs from the module used for replay.", {}]]
     ];
-    replay = LeanTacticReplay[lean, names, Method -> First[methods]];
+    replay = Block[{$recheckingHandle = h},
+        LeanTacticReplay[lean, names, Method -> First[methods]]
+    ];
     If[FailureQ[replay], Throw[replay, $bridgeTag]];
     records = replay["Proofs"];
     fresh = replay["Environment"];
@@ -636,8 +793,8 @@ exportReplayedTheorems[env_, selected_, original_] := Block[{names = DeleteDupli
     parts = StringSplit[First[modules], "."];
     compiled = Block[{$leanImportSearchPath = handleInfo[h, "SearchPath"]},
         If[ parts =!= {} && leanModuleName[parts] === First[modules] && AllTrue[parts, StringMatchQ[#, RegularExpression["[\\p{L}_][\\p{L}\\p{N}_'!?]*"]]&],
-            importLeanText[result, parts, "ProjectDir" -> Replace[project, None -> Automatic], "IncludeInternal" -> True],
-            LeanImportString[result, "ProjectDir" -> Replace[project, None -> Automatic], "IncludeInternal" -> True]
+            importLeanText[result, parts, "ProjectDir" -> Replace[project, None -> Automatic], "IncludeInternal" -> True, "LoadExtensions" -> False],
+            LeanImportString[result, "ProjectDir" -> Replace[project, None -> Automatic], "IncludeInternal" -> True, "LoadExtensions" -> False]
         ]
     ];
     If[! MatchQ[compiled, _LeanEnvironment], bridgeFailure["LeanTacticExportCheck", "Lean rejected the exported module.", {}]];
@@ -697,7 +854,7 @@ closeReplayBinder[body_, entry_, head_] := If[ KeyExistsQ[entry, "Value"],
 
 closedReplayGoal[goal_, count_] := Fold[Function[{type, entry}, closeReplayBinder[type, entry, "dependentFunctionType"]], goal["Type"], Reverse[Take[goal["Context"], -count]]]
 
-rootRefinement[context_] := Block[{head = coreHead["metavariable"][1], n = Length[context]},
+rootRefinement[context_, index_ : 1] := Block[{head = coreHead["metavariable"][index], n = Length[context]},
     Do[If[! KeyExistsQ[context[[i]], "Value"], head = Construct[coreHead["application"], head, coreHead["boundVariable"][n - i]]], {i, n}];
     Fold[Function[{body, entry}, closeReplayBinder[body, entry, "lambdaAbstraction"]], head, Reverse[context]]
 ]
@@ -708,12 +865,21 @@ refineTactic[term_, goals_, text_] := TypeTheoryTactic["Refine", term, goals, "O
 
 focusTactic[id_String] := TypeTheoryTactic["Focus", id]
 
+(* A data subgoal is checked first as a function of its own locals.
+   Its position in the outer let telescope is stable across new binders.
+   Apply it to exactly the non-let hypotheses shared with this step. *)
+inlineReference[placement_, telescope_] := Fold[
+    Function[{head, i}, If[TrueQ[telescope[[i]]["let"]], head, Construct[coreHead["application"], head, coreHead["freeVariable"][-i]]]],
+    coreHead["freeVariable"][placement],
+    Range[Length[telescope]]
+]
+
 (* Rewriting can generate an equality proof needed both in the type of the
    rewritten goal and in its eventual solution. It has already been checked
    when that solution runs. Reuse that assignment, with exactly the shared
    Lean locals in scope. Opening and reabstracting the surrounding telescope
    keeps references under nested binders capture-free. *)
-solvedReplayTerms[proof_, seen_, step_, steps_] := Block[{solved = Intersection[Keys[seen], step["children"]], data, context, count, prefix, term, ids, shared, current},
+solvedReplayTerms[proof_, seen_, step_, steps_, values_] := Block[{solved = Intersection[Keys[seen], step["children"]], data, context, count, prefix, term, ids, shared, current},
     If[solved === {}, Return[{}, Block]];
     data = tacticProofData[proof];
     Table[
@@ -721,38 +887,45 @@ solvedReplayTerms[proof_, seen_, step_, steps_] := Block[{solved = Intersection[
         context = current["Context"];
         count = Length[steps[child]["locals"]];
         prefix = step["inherited"][[First[FirstPosition[step["children"], child]]]];
-        ids = Take[Keys[context], -count];
-        term = WolframInstitute`TypeTheory`PackageScope`instantiateProofTerm[data, coreHead["metavariable"][seen[child]]];
-        If[! FreeQ[term, _WolframInstitute`TypeTheory`PackageScope`metavariable], bridgeFailure["TacticSharedGoal", "The assignment of `1` is still open.", {child}]];
-        term = assignmentClosure[term, KeyTake[context, Drop[ids, prefix]], "lambdaAbstraction"];
-        shared = Take[ids, prefix];
-        term = WolframInstitute`TypeTheory`PackageScope`abstractFreeVariables[term, shared];
-        term = WolframInstitute`TypeTheory`PackageScope`instantiateBoundVariables[term, coreHead["freeVariable"] /@ (-Range[prefix])];
+        If[ KeyExistsQ[values, child],
+            term = inlineReference[values[child], Take[steps[child]["locals"], prefix]]
+            ,
+            ids = Take[Keys[context], -count];
+            term = WolframInstitute`TypeTheory`PackageScope`instantiateProofTerm[data, coreHead["metavariable"][seen[child]]];
+            If[! FreeQ[term, _WolframInstitute`TypeTheory`PackageScope`metavariable], bridgeFailure["TacticSharedGoal", "The assignment of `1` is still open.", {child}]];
+            term = assignmentClosure[term, KeyTake[context, Drop[ids, prefix]], "lambdaAbstraction"];
+            shared = Take[ids, prefix];
+            term = WolframInstitute`TypeTheory`PackageScope`abstractFreeVariables[term, shared];
+            term = WolframInstitute`TypeTheory`PackageScope`instantiateBoundVariables[term, coreHead["freeVariable"] /@ (-Range[prefix])]
+        ];
         coreHead["metavariable"][child] -> term
         ,
         {child, solved}
     ]
 ]
 
-reuseReplayTerms[term_, {}, _] := term
+reuseReplayTerms[term_, {}, _, _ : 0] := term
 
-reuseReplayTerms[term_, replacements_, count_] := With[{ids = -Range[count]},
-    WolframInstitute`TypeTheory`PackageScope`abstractFreeVariables[WolframInstitute`TypeTheory`PackageScope`instantiateBoundVariables[term, coreHead["freeVariable"] /@ ids] /. replacements, ids]
+reuseReplayTerms[term_, replacements_, count_, extra_ : 0] := With[{ids = -Range[count]},
+    WolframInstitute`TypeTheory`PackageScope`abstractFreeVariables[
+        WolframInstitute`TypeTheory`PackageScope`instantiateBoundVariables[term, coreHead["freeVariable"] /@ ids] /. replacements,
+        Join[Range[extra], ids]
+    ]
 ]
 
-reuseReplayGoal[goal_, {}, _] := goal
+reuseReplayGoal[goal_, {}, _, _ : 0] := goal
 
-reuseReplayGoal[goal_, replacements_, prefix_] := Block[{context, type},
+reuseReplayGoal[goal_, replacements_, prefix_, extra_ : 0] := Block[{context, type},
     context = MapIndexed[
-        Function[{entry, pos}, MapAt[reuseReplayTerms[#, replacements, prefix + First[pos] - 1]&, entry, List /@ (Key /@ Intersection[Keys[entry], {"Type", "Value"}])]],
+        Function[{entry, pos}, MapAt[reuseReplayTerms[#, replacements, prefix + First[pos] - 1, extra]&, entry, List /@ (Key /@ Intersection[Keys[entry], {"Type", "Value"}])]],
         goal["Context"]
     ];
-    type = reuseReplayTerms[goal["Type"], replacements, prefix + Length[context]];
+    type = reuseReplayTerms[goal["Type"], replacements, prefix + Length[context], extra];
     Join[goal, <|"Context" -> context, "Type" -> type|>]
 ]
 
-refineChoices[steps_, ids_, scopes_, prefixes_, holes_, replacements_] := MapThread[
-    Function[{id, scope, prefix}, reuseReplayGoal[unpackTelescope[steps[id], replayCore[scope, holes], prefix], replacements, prefix]],
+refineChoices[steps_, ids_, scopes_, prefixes_, holes_, replacements_, total_] := MapThread[
+    Function[{id, scope, prefix}, reuseReplayGoal[unpackTelescope[steps[id], replayCore[scope, holes], prefix], replacements, prefix, total - prefix]],
     {ids, scopes, prefixes}
 ]
 
@@ -772,6 +945,37 @@ nextReplayGoal[goals_, steps_] := Block[{eligible},
     First[MinimalBy[eligible, steps[#["Id"]]["event"]&]]["Id"]
 ]
 
+(* A target mentioning a checked inline value is open over a let in
+   the surrounding context. Compare both telescopes under those binds. *)
+replayTargetQ[env_, actual_, step_] := Block[{count = Length[step["locals"]], all = Length[actual["Context"]], target, expected},
+    If[count > all, Return[False, Block]];
+    target = closedReplayGoal[actual, count];
+    expected = replayCore[step["target"]];
+    If[ all === count || target === expected || WolframInstitute`TypeTheory`PackageScope`looseBoundRange[target] === 0,
+        replayEqualQ[env, target, expected],
+        replayEqualQ[env, closedReplayGoal[actual, all], closedReplayGoal[<|"Type" -> expected, "Context" -> Take[actual["Context"], all - count]|>, all - count]]
+    ]
+]
+
+inlineGoal[entry_, items_, ids_] := Block[{definitions},
+    definitions = MapThread[
+        Function[{item, id},
+            <|
+                "Name" -> With[{name = "LeanLink.value." <> item["id"]},
+                    HoldComplete[name]
+                ]
+                ,
+                "Type" -> replayCore[item["target"]]
+                ,
+                "Value" -> coreHead["metavariable"][id]
+            |>
+        ]
+        ,
+        {items, ids}
+    ];
+    Join[entry, <|"Context" -> Join[definitions, entry["Context"]]|>]
+]
+
 replayRefinements[initial_, trace_, source_] := Block[{
     env = initial["Environment"],
     events = trace["events"],
@@ -781,6 +985,11 @@ replayRefinements[initial_, trace_, source_] := Block[{
     byEvent,
     root,
     entry,
+    inputs,
+    items,
+    sizes,
+    values,
+    total,
     proof,
     origin,
     step,
@@ -808,11 +1017,15 @@ replayRefinements[initial_, trace_, source_] := Block[{
     root = First[steps];
     entry = unpackTelescope[root, replayCore[root["target"]], 0];
     origin = refineOrigin[<|"theorem" -> trace["name"], "root" -> trace["root"], "span" -> trace["commandSpan"], "source" -> source|>];
-    action = refineTactic[rootRefinement[entry["Context"]], {entry}, origin];
+    sizes = inlinePlan[byID, inlineValues[env, steps]];
+    inputs = Keys[sizes];
+    items = Lookup[byID, inputs];
+    values = AssociationThread[inputs, Range[Length[inputs]]];
+    action = refineTactic[rootRefinement[entry["Context"], Length[inputs] + 1], inlineGoals[entry, items, Values[sizes], Values[values]], origin];
     proof = replayAction[initial, action, root["id"]];
     goals = proof["CoreGoals"];
-    If[! MatchQ[goals, {_Association}], bridgeFailure["TacticGoalCount", "Failed to introduce the initial Lean goal.", {}]];
-    checkReplayGoal[env, First[goals], entry, {}];
+    If[Length[goals] =!= Length[inputs] + 1, bridgeFailure["TacticGoalCount", "Failed to introduce the initial Lean goals.", {}]];
+    MapThread[Function[{a, b}, checkReplayGoal[env, a, b, {}]], {goals, inlineGoals[entry, items, Values[sizes], inputs]}];
     While[goals =!= {},
         id = nextReplayGoal[goals, byID];
         If[KeyExistsQ[seen, id], bridgeFailure["TacticGoalID", "Goal `1` has already been checked.", {id}]];
@@ -822,18 +1035,17 @@ replayRefinements[initial_, trace_, source_] := Block[{
         ];
         step = byID[id];
         actual = First[goals];
-        If[ actual["Id"] =!= id || Length[actual["Context"]] < Length[step["locals"]] || ! replayEqualQ[env, closedReplayGoal[actual, Length[step["locals"]]], replayCore[step["target"]]],
-            bridgeFailure["TacticGoalMismatch", "Goal `1` differs from its Lean target before assignment.", {id}]
-        ];
+        If[actual["Id"] =!= id || ! replayTargetQ[env, actual, step], bridgeFailure["TacticGoalMismatch", "Goal `1` differs from its Lean target before assignment.", {id}]];
         idsOpen = #["Id"]& /@ Rest[goals];
         children = step["children"];
-        replacements = solvedReplayTerms[proof, seen, step, byID];
+        total = Length[actual["Context"]];
+        replacements = solvedReplayTerms[proof, seen, step, byID, values];
         references = AssociationThread[Join[idsOpen, Keys[seen]], Join[idsOpen, Keys[seen]]];
         new = Select[Range[Length[children]], ! KeyExistsQ[references, children[[#]]]&];
         holes = Join[references, AssociationThread[children[[new]], Range[Length[new]]]];
-        choices = refineChoices[byID, children[[new]], step["obligations"][[new]], step["inherited"][[new]], holes, replacements];
-        expected = refineChoices[byID, children[[new]], step["obligations"][[new]], step["inherited"][[new]], AssociationThread[children, children], replacements];
-        term = reuseReplayTerms[replayCore[step["assignment"], holes], replacements, Length[step["locals"]]];
+        choices = refineChoices[byID, children[[new]], step["obligations"][[new]], step["inherited"][[new]], holes, replacements, total];
+        expected = refineChoices[byID, children[[new]], step["obligations"][[new]], step["inherited"][[new]], AssociationThread[children, children], replacements, total];
+        term = reuseReplayTerms[replayCore[step["assignment"], holes], replacements, Length[step["locals"]], total - Length[step["locals"]]];
         AssociateTo[seen, id -> First[tacticProofData[proof]["Goals"]]];
         record = stepRecord[step, byEvent, Length[proof["Tactics"]] + 1];
         action = refineTactic[term, choices, refineOrigin[record]];

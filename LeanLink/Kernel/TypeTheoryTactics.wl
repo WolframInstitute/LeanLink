@@ -6,7 +6,10 @@
 
 $leanTacticName = RegularExpression["[A-Za-z_][A-Za-z0-9_']*(?:\\.[A-Za-z_][A-Za-z0-9_']*)*"]
 
-$tacticPreludeNames = <|HoldComplete["equalityCongruence"] -> "congrArg"|>
+(* Use the prelude's registered comparisons on natural numbers. The
+   primitive reductions matter for large closed bounds, for example
+   when Lean checks a character literal in an arithmetic certificate. *)
+$tacticPreludeNames = <|HoldComplete["equalityCongruence"] -> "congrArg", HoldComplete["equal"] -> "Nat.beq", HoldComplete["lessEqual"] -> "Nat.ble"|>
 
 (* A proof in a Lean-derived environment already uses the Lean spelling. Only
    translate a missing name to the corresponding constant of the prelude. *)
@@ -338,18 +341,18 @@ tacticTermText[HoldComplete[(head : _Symbol | _String)[arguments__]], scope_Asso
 
 tacticTermText[key_HoldComplete, _Association] := bridgeFailure["UnsupportedTacticArgument", "The tactic term `1` cannot be written as Lean source.", {HoldForm @@ key}]
 
-introductionScope[arguments_HoldComplete, scope_Association] := Block[{extended = scope, identifiers = {}, identifier},
+introductionScope[arguments_HoldComplete, scope_Association] := Block[{extended = scope, identifiers = CreateDataStructure["DynamicArray"], identifier},
     Scan[
         Function[key,
             If[! MatchQ[key, HoldComplete[_Symbol | _String]], bridgeFailure["UnsupportedTacticArgument", "Lean intro expects a name, not `1`.", {HoldForm @@ key}]];
             identifier = freshIdentifier[key, extended];
-            AppendTo[identifiers, identifier];
+            identifiers["Append", identifier];
             AssociateTo[extended, key -> identifier]
         ]
         ,
         tacticArguments[arguments]
     ];
-    {identifiers, extended}
+    {Normal[identifiers], extended}
 ]
 
 leanTacticLine[TypeTheoryTactic["Introduce", names__], scope_Association] := With[{intro = introductionScope[HoldComplete[names], scope]},
@@ -387,91 +390,116 @@ leanTacticLine[TypeTheoryTactic["Rewrite", term_, direction : "LeftToRight" | "R
 
 leanTacticLine[TypeTheoryTactic[action : "Apply" | "Exact", term_], scope_Association] := {ToLowerCase[action] <> " " <> tacticTermText[HoldComplete[term], scope], scope}
 
+leanTacticLine[TypeTheoryTactic["Change", statement_], scope_Association] := {"change " <> tacticTermText[HoldComplete[statement], scope], scope}
+
+leanTacticLine[TypeTheoryTactic[action : "Generalize" | "Clear", names__], scope_Association] := Block[{keys = tacticArguments[HoldComplete[names]]},
+    If[! AllTrue[keys, KeyExistsQ[scope, #]&], unsupportedBranches[]];
+    {If[action === "Generalize", "revert ", "clear "] <> StringRiffle[Lookup[scope, keys], " "], KeyDrop[scope, keys]}
+]
+
 leanTacticLine[closingRewrite[tactic_], scope_Association] := With[{line = First[leanTacticLine[tactic, scope]]},
     {StringReplace[line, StartOfString ~~ "rewrite " -> "rw "], scope}
 ]
 
 leanTacticLine[tactic_, _Association] := bridgeFailure["UnsupportedTypeTheoryTactic", "The recorded tactic `1` has no supported Lean translation.", {tactic}]
 
-linearLeanTactics[tactics_List, scope_Association] := Block[{lines = {}, current = scope, line},
-    Do[
-        {line, current} = leanTacticLine[tactic, current];
-        AppendTo[lines, line]
-        ,
-        {tactic, tactics}
+(* The proof state supplies the exact ids for an elimination's children.
+   A branch ends only when the siblings left on entry are again the open
+   goals in their original order. This also handles a case nested inside
+   another case or the first goal of a constructor. *)
+unsupportedBranches[] := bridgeFailure["UnsupportedTypeTheoryTactic", "The goal order needs explicit assignments.", {}]
+
+branchEnd[states_, start_, stop_, remaining_] := Replace[SelectFirst[Range[start + 1, stop + 1], tacticProofData[states[[#]]]["Goals"] === remaining&, None], None :> unsupportedBranches[]]
+
+binderDomains[WolframInstitute`TypeTheory`PackageScope`dependentFunctionType[_, domain_, body_, _]] := Prepend[binderDomains[body], domain]
+
+binderDomains[_] := {}
+
+(* Cases introduces the constructor fields. Induction adds one hypothesis
+   for each recursive field. Parameters do not introduce branch names. *)
+branchHeader[data_, id_, action_, script_, start_, end_, scope_] := Block[{key, constructor, fields, count, label, position = start, names = {}, local = scope, intro},
+    key = data["Metavariables"][id]["Case"];
+    If[! MatchQ[key, HoldComplete[_]], unsupportedBranches[]];
+    constructor = WolframInstitute`TypeTheory`PackageScope`constantRecord[data["Environment"], key];
+    If[! MatchQ[constructor, KeyValuePattern[{"Kind" -> "Constructor", "NumberOfFields" -> _Integer}]], unsupportedBranches[]];
+    label = Last[StringSplit[leanName[key], "."]];
+    If[! StringMatchQ[label, $leanTacticName], unsupportedBranches[]];
+    count = constructor["NumberOfFields"];
+    If[ action === "Induction" && count > 0,
+        fields = Drop[binderDomains[constructor["Type"]], constructor["NumberOfParameters"]];
+        count += Count[fields, field_ /; WolframInstitute`TypeTheory`PackageScope`conclusionName[field] === constructor["InductiveType"]]
     ];
-    {lines, current}
+    While[Length[names] < count && position < end,
+        intro = Replace[script[[position]], {TypeTheoryTactic["Introduce", arguments__] :> introductionScope[HoldComplete[arguments], local], _ :> unsupportedBranches[]}];
+        names = Join[names, First[intro]];
+        local = Last[intro];
+        position++
+    ];
+    If[Length[names] =!= count || position >= end, unsupportedBranches[]];
+    {StringRiffle[Join[{"case", label}, names, {"=>"}], " "], local, position}
 ]
 
-inductionTarget[TypeTheoryTactic["Induction", name : _Symbol | _String], scope_Association] := With[{target = Lookup[scope, HoldComplete[name], None]},
-    If[target === None, bridgeFailure["UnsupportedTypeTheoryTactic", "Induction needs a local hypothesis introduced by the recorded proof.", {}]];
-    target
+branchCommand[TypeTheoryTactic[mode : "Induction" | "Cases", term_], scope_] := ToLowerCase[mode] <> " " <> tacticTermText[HoldComplete[term], scope]
+
+haveCommand[TypeTheoryTactic["Have", name_, statement_], scope_] := With[{intro = introductionScope[HoldComplete[name], scope]},
+    {"have " <> First[First[intro]] <> " : " <> tacticTermText[HoldComplete[statement], scope] <> " := by", Last[intro]}
 ]
 
-inductionTarget[_, _Association] := bridgeFailure["UnsupportedTypeTheoryTactic", "Lean tactic export supports induction on a local name.", {}]
-
-(* TypeTheory leaves the predecessor and induction hypothesis as goal binders.
-   Lean introduces them when entering the successor case. *)
-renderNatInduction[tactics_List, states_List, scope_Association] := Block[{target = inductionTarget[First[tactics], scope], caseState = tacticProofData[states[[2]]], goals, successor, zeroLines, stepLines, binders, successorTactics},
-    goals = caseState["Goals"];
-    If[ Length[tacticProofData[First[states]]["Goals"]] =!= 1 || ! natInductionGoalsQ[caseState],
-        bridgeFailure["UnsupportedTypeTheoryTactic", "Lean tactic export supports one induction on Nat with no other open goals.", {}]
-    ];
-    successor = FirstPosition[Function[state, First[tacticProofData[state]["Goals"], None]] /@ states, Last[goals], None];
-    If[successor === None, bridgeFailure["UnsupportedTypeTheoryTactic", "The recorded proof does not enter the Nat successor case separately.", {}]];
-    successor = First[successor];
-    zeroLines = First[linearLeanTactics[tactics[[2 ;; successor - 1]], scope]];
-    successorTactics = Drop[tactics, successor - 1];
-    {binders, stepLines} = Replace[
-        successorTactics
-        ,
-        {
-            {TypeTheoryTactic["Introduce", predecessor_, hypothesis_], remaining___} :> With[{intro = introductionScope[HoldComplete[predecessor, hypothesis], scope]},
-                {First[intro], First[linearLeanTactics[{remaining}, Last[intro]]]}
-            ]
+renderBlock[states_, script_, start_, stop_, initial_, indent_] := Block[{i = start, scope = initial, lines = CreateDataStructure["DynamicArray"], item, before, after, tail, goals, count, line, end, pos, nested, branch},
+    While[i <= stop,
+        item = script[[i]];
+        before = tacticProofData[states[[i]]];
+        after = tacticProofData[states[[i + 1]]];
+        If[ ! MatchQ[item, TypeTheoryTactic["Have" | "Induction" | "Cases", ___]],
+            If[MatchQ[item, TypeTheoryTactic["Rewrite", __]] && Rest[before["Goals"]] === after["Goals"], item = closingRewrite[item]];
+            {line, scope} = leanTacticLine[item, scope];
+            If[line =!= "", lines["Append", indent <> StringReplace[line, "\n" -> "\n" <> indent]]];
+            i++;
+            Continue[]
+        ];
+        goals = after["Goals"];
+        tail = Rest[before["Goals"]];
+        count = Length[goals] - Length[tail];
+        If[count < 0 || Drop[goals, count] =!= tail, unsupportedBranches[]];
+        i++;
+        If[ MatchQ[item, TypeTheoryTactic["Have", __]],
+            If[count =!= 2, unsupportedBranches[]];
+            end = branchEnd[states, i, stop, Rest[goals]];
+            {line, nested} = haveCommand[item, scope];
+            lines["Append", indent <> line];
+            lines["Append", renderBlock[states, script, i, end - 1, scope, indent <> "  "]];
+            i = end;
+            scope = nested
             ,
-            _ :> bridgeFailure["UnsupportedTypeTheoryTactic", "Introduce the predecessor and induction hypothesis together at the start of the Nat successor case.", {}]
-        }
+            lines["Append", indent <> branchCommand[item, scope]];
+            Do[
+                If[tacticProofData[states[[i]]]["Goals"] =!= Drop[goals, branch - 1], unsupportedBranches[]];
+                end = branchEnd[states, i, stop, Drop[goals, branch]];
+                {line, nested, pos} = branchHeader[after, goals[[branch]], First[item], script, i, end, scope];
+                lines["Append", indent <> line];
+                lines["Append", renderBlock[states, script, pos, end - 1, nested, indent <> "  "]];
+                i = end
+                ,
+                {branch, count}
+            ]
+        ]
     ];
-    Join[{"  induction " <> target, "  case zero =>"}, ("    " <> #&) /@ zeroLines, {"  case succ " <> StringRiffle[binders, " "] <> " =>"}, ("    " <> #&) /@ stepLines]
+    StringRiffle[Normal[lines], "\n"]
 ]
 
 supportedExportTacticQ[tactic_] := MatchQ[
     tactic
     ,
-    TypeTheoryTactic["Introduce", (_Symbol | _String)..]
+    TypeTheoryTactic["Introduce" | "Generalize" | "Clear", (_Symbol | _String)..]
     | TypeTheoryTactic["Assumption" | "Reflexivity" | "Constructor" | "Decide"]
-    | TypeTheoryTactic["Apply" | "Exact", _]
-    | TypeTheoryTactic["Induction", _Symbol | _String]
+    | TypeTheoryTactic["Apply" | "Exact" | "Induction" | "Cases" | "Change", _]
+    | TypeTheoryTactic["Have", _Symbol | _String, _]
     | TypeTheoryTactic["Witness" | "Rewrite", __]
 ]
 
-renderLeanTactics[states_List, script_List] := Block[{induction, prefix, lines, tactics},
-    tactics = MapThread[
-        Function[{tactic, before, after},
-            If[MatchQ[tactic, TypeTheoryTactic["Rewrite", __]] && Rest[tacticProofData[before]["Goals"]] === tacticProofData[after]["Goals"], closingRewrite[tactic], tactic]
-        ]
-        ,
-        {script, Most[states], Rest[states]}
-    ];
-    induction = Position[tactics, TypeTheoryTactic["Induction", ___], {1}, Heads -> False];
-    lines = Switch[ induction,
-        {},
-            ("  " <> #&) /@ First[linearLeanTactics[tactics, <||>]]
-        ,
-        {{_Integer}},
-            With[{position = First[First[induction]]},
-                prefix = linearLeanTactics[Take[tactics, position - 1], <||>];
-                Join[("  " <> #&) /@ First[prefix], renderNatInduction[Drop[tactics, position - 1], Drop[states, position - 1], Last[prefix]]]
-            ]
-        ,
-        _,
-            bridgeFailure["UnsupportedTypeTheoryTactic", "Lean tactic export supports one induction per theorem.", {}]
-    ];
-    StringRiffle[lines, "\n"]
-]
+renderLeanTactics[states_List, script_List] := renderBlock[states, script, 1, Length[script], <||>, "  "]
 
-verifyTacticExport[source_String, environment_, theorems_List] := Block[{checked, term, modules = <||>, module},
+verifyTacticExport[source_String, environment_, theorems_List, needed_List] := Block[{checked, term, modules = <||>, module},
     checked = If[ TrueQ[$assignmentSyntax],
         If[environment === None, LeanImportString[source], LeanImportString[environment, source]],
         Quiet[If[environment === None, LeanImportString[source], LeanImportString[environment, source]], LeanImport::err]
@@ -484,7 +512,8 @@ verifyTacticExport[source_String, environment_, theorems_List] := Block[{checked
                     term = checked[name];
                     If[term["Kind"] =!= "theorem", bridgeFailure["LeanTacticExportCheck", "The generated module does not contain theorem `1`.", {name}]];
                     With[{axioms = term["Axioms"]},
-                        If[! MatchQ[axioms, {___String}] || MemberQ[axioms, "sorryAx"], bridgeFailure["LeanTacticExportCheck", "Could not verify an admission-free Lean proof of `1`.", {name}]]
+                        If[! MatchQ[axioms, {___String}] || MemberQ[axioms, "sorryAx"], bridgeFailure["LeanTacticExportCheck", "Could not verify an admission-free Lean proof of `1`.", {name}]];
+                        checkStepDecisions[checked, key, axioms, needed]
                     ];
                     (* KernelCheck replays the whole declaring module. Several
                        requested theorems in that module share a single replay. *)

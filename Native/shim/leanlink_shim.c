@@ -130,6 +130,7 @@ extern lean_object* leanlink_pp_type(uint64_t handle, lean_object* name, uint32_
 extern lean_object* leanlink_pp_value(uint64_t handle, lean_object* name, uint32_t unfoldLevel, lean_object* opens);
 extern lean_object* leanlink_type_check(uint64_t handle, lean_object* exprWXF);
 extern lean_object* leanlink_open_goal(uint64_t handle, lean_object* name);
+extern lean_object* leanlink_step_goal(uint64_t handle, lean_object* request);
 extern lean_object* leanlink_apply_tactic(uint64_t stateId, lean_object* tactic);
 extern lean_object* leanlink_open_goal_expr(uint64_t handle, lean_object* exprWXF);
 extern lean_object* leanlink_pp_expr(uint64_t handle, lean_object* exprWXF);
@@ -667,6 +668,21 @@ DLLEXPORT int leanlink_wl_open_goal(
 
     lean_object* io_res = leanlink_open_goal(handle, lean_name);
     return io_bytearray_to_mtensor(libData, io_res, &Res);
+}
+
+/* Run the Lean elaborator on a TypeTheory goal without changing the environment. */
+DLLEXPORT int leanlink_wl_step_goal(
+    WolframLibraryData libData, mint Argc, MArgument* Args, MArgument Res)
+{
+    ensure_thread();
+    int ierr = lazy_lean_init();
+    if (ierr) return ierr;
+    if (libData->AbortQ()) return LIBRARY_FUNCTION_ERROR;
+    uint64_t handle = (uint64_t)MArgument_getInteger(Args[0]);
+    char* request = MArgument_getUTF8String(Args[1]);
+    lean_object* input = lean_mk_string(request);
+    libData->UTF8String_disown(request);
+    return io_bytearray_to_mtensor(libData, leanlink_step_goal(handle, input), &Res);
 }
 
 /*

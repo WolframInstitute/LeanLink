@@ -1,6 +1,7 @@
 import Lean
 import LeanLink.WXF
 import LeanLink.TacticProof
+import LeanLink.EnvStore
 
 open Lean Elab
 
@@ -165,7 +166,7 @@ private def relationProofChildren (head : Name) (args : Array Expr) : Array Expr
   | `id, 2 => #[args[1]!]
   | _, _ => #[]
 
-private def simplificationEvidence (expr : Expr) (after : List MVarId) : MetaM (Json × Option MVarId) := do
+private def simplificationEvidence (ns : TacticProof.RecordNames) (expr : Expr) (after : List MVarId) : MetaM (Json × Option MVarId) := do
   let some (transport, proof, pendingGoal) := simplificationTransport expr | return (.null, none)
   -- The goal after simplifying a local hypothesis may be behind delayed assignments.
   let continuation ← match pendingGoal with
@@ -196,11 +197,11 @@ private def simplificationEvidence (expr : Expr) (after : List MVarId) : MetaM (
         let arg := args[i]!
         if !arg.hasExprMVar && (← Meta.isProof arg) then
           proofArguments := proofArguments.push i
-      leaves := leaves.push (Json.mkObj (("proofArguments", toJson proofArguments) :: expressionFields node))
+      leaves := leaves.push (Json.mkObj (("proofArguments", toJson proofArguments) :: expressionFields (ns.term node)))
   return (Json.mkObj [
     ("transport", toJson transport.toString),
-    ("continuation", toJson (continuation.map (·.name.toString))),
-    ("proof", Json.mkObj (expressionFields proof)),
+    ("continuation", toJson (continuation.map fun g => (ns.goal g).toString)),
+    ("proof", Json.mkObj (expressionFields (ns.term proof))),
     ("leaves", toJson leaves)
   ], continuation)
 
@@ -257,7 +258,7 @@ private structure ResolvedTerms where
 /-- Instantiate solved metavariables while retaining IDs for open premises. Inline branch proofs
     are left as holes so the assignment describes the elimination and its branch obligations. -/
 private def resolvedTerms (ctx : ContextInfo) (info : TacticInfo) (rule? : Option Syntax)
-    (branches? : Option (List BranchGoal)) : IO ResolvedTerms := do
+    (branches? : Option (List BranchGoal)) (ns : TacticProof.RecordNames := {}) : IO ResolvedTerms := do
   let kind := info.stx.getKind
   let simp := isSimplification kind
   if kind != `Lean.Parser.Tactic.exact && kind != `Lean.Parser.Tactic.apply && rule?.isNone && !simp && branches?.isNone then
@@ -272,7 +273,7 @@ private def resolvedTerms (ctx : ContextInfo) (info : TacticInfo) (rule? : Optio
   let (expr, text, evidence, links) ← { ctx with mctx }.runMetaM decl.lctx do
     Meta.withLCtx decl.lctx decl.localInstances do
       let expr ← instantiateMVars assigned
-      let evidence ← if simp then simplificationEvidence expr info.goalsAfter else pure (.null, none)
+      let evidence ← if simp then simplificationEvidence ns expr info.goalsAfter else pure (.null, none)
       let links ← if branches?.isSome then branchLinks expr branches else pure (some #[])
       return (expr, (← Meta.ppExpr expr).pretty, evidence, links)
   let some links := links | return {}
@@ -337,9 +338,9 @@ private def failOnErrors (messages : MessageLog) : IO Unit := do
     let errors ← (messages.toList.filter (·.severity == .error)).mapM fun message => do return ← message.toString
     throw (IO.userError ("\n".intercalate errors))
 
-private def proofEvidence (event : TacticProof.Event) : IO Json := do
+private def proofEvidence (ns : TacticProof.RecordNames) (event : TacticProof.Event) : IO Json := do
   if !isSimplification event.info.stx.getKind then return .null
-  return (← resolvedTerms event.ctx event.info none none).simplification
+  return (← resolvedTerms event.ctx event.info none none ns).simplification
 
 /-- Lean's language frontend resets its diagnostic tasks before each command.
     In a streaming elaborator the previous tasks have already been consumed.
@@ -385,12 +386,27 @@ def run (sourceFile : System.FilePath) (moduleName : Name) (out : IO.FS.Handle)
   let options := setup.map (·.options.toOptions) |>.getD {}
   let options := if theorems.isSome then Elab.async.setIfNotSet options true else Elab.async.set options false
   unsafe Lean.enableInitializersExecution
-  let (env, messages) ← processHeaderCore header.startPos
-    ((setup.bind (·.imports?)).getD header.imports)
-    (header.isModule || (setup.map (·.isModule)).getD false)
-    options messages input (mainModule := moduleName)
-    (package? := setup.bind (·.package?)) (plugins := (setup.map (·.plugins)).getD #[])
-    (arts := (setup.map (·.importArts)).getD {}) (headerStx? := some header)
+  let (env, messages) ← if !header.isModule && setup.isNone then do
+    -- The regular private importer already mapped this exact list of
+    -- dependencies when it loaded the subject's .olean. Reuse those
+    -- pages, never the environment containing the subject's answers.
+    -- Match processHeaderCore's trust level, options and diagnostics.
+    let imports := header.imports
+    if imports.any (·.module.isAnonymous) then
+      throw (IO.userError "cannot import an anonymous module")
+    let env ← withImporting do
+      finalizeImport (← LeanLink.importState imports) imports options 0
+        (leakEnv := false) (loadExts := true)
+    let env := env.setMainModule moduleName |>.setModulePackage none
+    let msgs := checkDeprecatedImports env imports options input header.startPos messages (some header) none
+    pure (env, checkModuleNamePortability moduleName input header.startPos msgs)
+  else
+    processHeaderCore header.startPos
+      ((setup.bind (·.imports?)).getD header.imports)
+      (header.isModule || (setup.map (·.isModule)).getD false)
+      options messages input (mainModule := moduleName)
+      (package? := setup.bind (·.package?)) (plugins := (setup.map (·.plugins)).getD #[])
+      (arts := (setup.map (·.importArts)).getD {}) (headerStx? := some header)
   failOnErrors messages
   out.putStrLn (Json.mkObj [
     ("record", toJson "header"), ("schema", toJson "leanlink-tactic-trace"),
