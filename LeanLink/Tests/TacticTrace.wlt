@@ -233,4 +233,79 @@ VerificationTest[
     TestID -> "LeanTacticTrace-rejects-later-parse-and-async-proof-errors-with-no-partial-file"
 ]
 
+Needs["WolframInstitute`TypeTheory`"]
+
+VerificationTest[
+    Block[{source, lean, result, trace, proof, saved, annotation, bad, changed, steps},
+        source = "-- \[ForAll] \[DoubleStruckCapitalN]\n" <> "theorem \[Gamma] (a : Nat) : 0 + a = a := by\n" <> "  induction a with\n" <> "  | succ k ih => exact congrArg Nat.succ ih\n" <> "  | zero => rfl";
+        lean = LeanImportString[source];
+        result = WithCleanup[LeanTacticReplay[lean, "\[Gamma]"], LeanFreeEnvironment[lean]];
+        If[! AssociationQ[result], Return[result, Block]];
+        trace = LeanTacticTrace[result["Environment"], "\[Gamma]"];
+        proof = LeanTacticTrace[result["Proof"]];
+        annotation = result["Annotation"]["LeanLink"];
+        saved = With[{script = result["Tactics"]},
+            HoldComplete[script]
+        ];
+        steps = annotation["Steps"];
+        bad = ReplacePart[steps, {1, Key["TacticIndex"]} -> 0];
+        changed = ReplacePart[steps, {1, Key["Source"]} -> "admit"];
+        TrueQ[
+            trace["ActionNames"] === Cases[result["Tactics"], TypeTheoryTactic[name_String, ___] :> name]
+            && trace["Steps"] === steps
+            && trace["Source"] === result["Source"]
+            && StringStartsQ[trace["Source"], "theorem \[Gamma]"]
+            && proof["ActionNames"] === trace["ActionNames"]
+            && If[trace["Method"] === "Refine", proof["Steps"] === steps, proof["Method"] === "TypeTheory"]
+            && MatchQ[LeanTacticTrace[result["Environment"], "unknown"], Failure["TheoremExpected", _]]
+            && AllTrue[
+                {bad, changed, Append[steps, First[steps]]},
+                Function[links, MatchQ[Wolfram`LeanLink`Private`proofTraceData[saved, Append[annotation, "Steps" -> links]], Failure["TacticMetadata", _]]]
+            ]
+        ]
+    ]
+    ,
+    True
+    ,
+    TestID -> "Read-source-and-action-links-after-freeing-Lean-and-reject-stale-spans-and-indices"
+]
+
+VerificationTest[
+    Block[{counter = 0, info},
+        info = Wolfram`LeanLink`Private`proofTraceData[HoldComplete[{TypeTheoryTactic["Exact", ++counter], TypeTheoryTactic["Refine", ++counter, {}, "Origin" -> "not a LeanLink record"], TypeTheoryTactic[Automatic]}]];
+        {counter, info["Method"], info["ActionNames"], info["Commands"]}
+    ]
+    ,
+    {0, "TypeTheory", {"Exact", "Refine", Automatic}, {}}
+    ,
+    TestID -> "Recorded-actions-keep-arguments-held-and-leave-unrelated-origins-alone"
+]
+
+If[ MemberQ[TypeTheoryProof[ForAll[{Typed[n, NonNegativeIntegers]}, n == n]]["Properties"], "CoreGoals"],
+    VerificationTest[
+        Block[{goal, p, q, solved, trace, file = FileNameJoin[{CreateDirectory[], "steps.tte"}], opened, script},
+            WithCleanup[
+                goal = TypeTheoryProof[ForAll[{Typed[n, NonNegativeIntegers]}, 0 + n == n]];
+                p = LeanTactic[{"intro a", "induction a"}][goal];
+                q = TypeTheoryTactic["Reflexivity"][p];
+                solved = LeanTactic["rename_i k ih; exact congrArg Nat.succ ih"][q];
+                trace = LeanTacticTrace[solved];
+                Export[file, TypeTheoryEnvironment[solved["Environment"], {TypeTheoryTheorem["mixed", solved]}]];
+                opened = TypeTheoryEnvironment[File[file], "Check" -> True];
+                script = LeanTacticTrace[opened, "mixed"];
+                script === trace
+                && trace["Method"] === "Interactive"
+                && MemberQ[trace["ActionNames"], "Reflexivity"]
+                && Lookup[trace["Commands"], "Source"] === {"intro a", "induction a", "rename_i k ih; exact congrArg Nat.succ ih"}
+                ,
+                DeleteDirectory[DirectoryName[file], DeleteContents -> True]
+            ]
+        ]
+        ,
+        True
+        ,
+        TestID -> "Read-the-authored-commands-and-TypeTheory-actions-of-a-mixed-proof-through-a-checked-archive"
+    ]
+]
+
 EndTestSection[]

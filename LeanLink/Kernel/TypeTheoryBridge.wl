@@ -40,6 +40,14 @@ leanLinkProofQ[head_Symbol[_Association]] := Context[head] === "WolframInstitute
 
 leanLinkProofQ[_] := False
 
+LeanTacticTrace[proof_ ? leanLinkProofQ] := withTypeTheoryBridge[recordedProofTrace[proof]]
+
+leanLinkEnvironmentQ[head_Symbol[_Symbol]] := Context[head] === "WolframInstitute`TypeTheory`" && SymbolName[head] === "TypeTheoryEnvironment"
+
+leanLinkEnvironmentQ[_] := False
+
+LeanTacticTrace[env_ ? leanLinkEnvironmentQ, name_] := withTypeTheoryBridge[recordedProofTrace[env, name]]
+
 LeanTactic /: LeanTactic[tag_String, args___][proof_ ? leanLinkProofQ, opts___Rule] := withTypeTheoryBridge[applyLeanStep[proof, LeanTactic[tag, args], opts]]
 
 LeanTactic /: LeanTactic[steps_List][proof_ ? leanLinkProofQ, opts___Rule] := withTypeTheoryBridge[applyLeanSteps[proof, steps, opts]]

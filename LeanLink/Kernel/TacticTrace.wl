@@ -2,7 +2,7 @@
 
 BeginPackage["Wolfram`LeanLink`"];
 
-LeanTacticTrace::usage = "LeanTacticTrace[File[source], module, File[output]] elaborates a Lean module and writes its tactic trace to a new UTF-8 NDJSON file.\nLeanTacticTrace[File[source], module, File[output], \"Theorems\" -> names] writes the assignment graphs of the specified tactic proofs."
+LeanTacticTrace::usage = "LeanTacticTrace[File[source], module, File[output]] elaborates a Lean module and writes its tactic trace to a new UTF-8 NDJSON file.\nLeanTacticTrace[File[source], module, File[output], \"Theorems\" -> names] writes the assignment graphs of the specified tactic proofs.\nLeanTacticTrace[proof] lists recorded TypeTheory actions and any Lean commands stored with the proof.\nLeanTacticTrace[env, name] reads the tactic record of a theorem in a TypeTheory environment without running Lean."
 
 Begin["`Private`"];
 

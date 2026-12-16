@@ -1059,3 +1059,120 @@ replayRefinements[initial_, trace_, source_] := Block[{
     If[Sort[Keys[seen]] =!= Sort[ids], bridgeFailure["TacticGoalID", "Some assignments did not run.", {}]];
     <|"Proof" -> proof, "Steps" -> Normal[links]|>
 ]
+
+(* === Recovering a recorded proof without starting Lean === *)
+
+(* The TypeTheory reader never asks Lean to execute a recorded command.
+   An Origin is an optional string. Only the JSON records written by the
+   bridge contribute source information. Keep tactic arguments held. *)
+recordedOrigin[HoldComplete[TypeTheoryTactic["Refine", _, _, "Origin" -> text_String]]] := Block[{item},
+    If[! StringStartsQ[text, "{"], Return[None, Block]];
+    item = Quiet[ImportString[text, "RawJSON"]];
+    If[AssociationQ[item], item /. Null -> None, None]
+]
+
+recordedOrigin[_] := None
+
+(* Recorded byte offsets are relative to the original module. Only the
+   declaration's slice is in the archive. Check the linked spans in that
+   slice, in particular after non-ASCII notation. *)
+validArchivedLinkQ[link_, bytes_, start_] := Block[{span},
+    If[link["SourceEvent"] === None, Return[True, Block]];
+    span = link["Span"];
+    If[! MatchQ[span, {_Integer, _Integer}], Return[False, Block]];
+    span = span - start;
+    IntegerQ[link["SourceEvent"]] && StringQ[link["Source"]] && 0 <= First[span] < Last[span] <= Length[bytes] && Take[bytes, {First[span] + 1, Last[span]}] === ToCharacterCode[
+        link["Source"],
+        "UTF-8"
+    ]
+]
+
+checkArchivedLinks[origin_, names_] := Block[{links = origin["Steps"], span = origin["Span"], bytes, method = origin["Method"], indices},
+    If[ ! MemberQ[{"Refine", "StepLemmas"}, method] || ! StringQ[origin["Source"]] || ! MatchQ[span, {_Integer, _Integer}] || ! MatchQ[links, {__Association}],
+        bridgeFailure["TacticMetadata", "The declaration lacks a complete LeanLink source record.", {}]
+    ];
+    bytes = ToCharacterCode[origin["Source"], "UTF-8"];
+    indices = Lookup[links, "TacticIndex"];
+    If[ First[span] < 0
+    || Last[span] - First[span] =!= Length[bytes]
+    || ! AllTrue[links, StringQ[#["Id"]] && StringQ[#["Kind"]] && MatchQ[#["Children"], {___String}]&]
+    || ! DuplicateFreeQ[Lookup[links, "Id"]]
+    || ! ContainsAll[Lookup[links, "Id"], Catenate[Lookup[links, "Children"]]]
+    || ! AllTrue[links, validArchivedLinkQ[#, bytes, First[span]]&]
+    || ! AllTrue[indices, IntegerQ[#] && 1 <= # <= Length[names]&]
+    || (method === "Refine" && (First[names] =!= "Refine" || indices =!= Rest[Flatten[Position[names, "Refine", {1}]]]))
+    || (method === "StepLemmas" && ! AllTrue[indices, MemberQ[{"Apply", "Exact"}, names[[#]]]&]),
+        bridgeFailure["TacticMetadata", "The source ranges or tactic indices disagree with the saved proof.", {}]
+    ]
+]
+
+(* One invocation can produce several Refine actions, with additional
+   administrative Focus and Clear steps. Group by the invocation number,
+   keeping distinct applications even if their source strings are equal. *)
+interactiveCommands[rows_] := Map[
+    Function[group,
+        If[! Apply[SameQ, Lookup[group, "Source"]], bridgeFailure["TacticMetadata", "Conflicting Lean commands in one refinement.", {}]];
+        <|"Source" -> First[group]["Source"], "TacticIndices" -> Lookup[group, "TacticIndex"]|>
+    ]
+    ,
+    GatherBy[rows, #["Group"]&]
+]
+
+proofTraceData[held_, saved_ : None] := catchBridgeFailure @ Block[{names, origins, indices, root, linked, interactive, common, record, annotation},
+    If[! MatchQ[held, HoldComplete[{___TypeTheoryTactic}]], bridgeFailure["NoTactics", "This theorem has no recorded tactics.", {}]];
+    names = Cases[held, TypeTheoryTactic[name : _String | Automatic, ___] :> name, {2}];
+    If[Length[names] =!= Count[held, _TypeTheoryTactic, {2}], bridgeFailure["TacticMetadata", "The proof contains an invalid tactic name.", {}]];
+    common = <|"Method" -> "TypeTheory", "ActionNames" -> names, "Steps" -> {}, "Commands" -> {}|>;
+    annotation = If[AssociationQ[saved], KeyTake[saved, {"Version", "Method", "Name", "Source", "Span", "Steps", "SourceHash", "TraceHash", "Axioms", "Goal", "ProofObject", "InputProof"}], None];
+    If[ AssociationQ[saved] && saved["Method"] === "StepLemmas",
+        checkArchivedLinks[saved, names];
+        Return[Join[common, annotation], Block]
+    ];
+    origins = Cases[held, action_TypeTheoryTactic :> recordedOrigin[HoldComplete[action]], {2}];
+    root = First[origins, None];
+    If[ MatchQ[root, KeyValuePattern[{"theorem" -> _String, "source" -> _String, "root" -> _String}]],
+        linked = Cases[origins, KeyValuePattern["TacticIndex" -> _Integer]];
+        record = <|"Name" -> root["theorem"], "Method" -> "Refine", "Source" -> root["source"], "Span" -> root["span"], "Steps" -> linked|>;
+        checkArchivedLinks[record, names];
+        If[! MemberQ[Lookup[linked, "Id"], root["root"]], bridgeFailure["TacticMetadata", "The initial goal is missing from this proof.", {}]];
+        If[ AssociationQ[saved],
+            If[! AllTrue[Keys[record], saved[#] === record[#]&], bridgeFailure["TacticMetadata", "The theorem annotation and the recorded refinements disagree.", {}]];
+            Return[Join[common, annotation], Block]
+        ];
+        Return[Join[common, record], Block]
+    ];
+    If[AssociationQ[saved], bridgeFailure["TacticMetadata", "The theorem annotation is missing its initial refinement.", {}]];
+    indices = Flatten[Position[origins, KeyValuePattern["Kind" -> "LeanTactic"], {1}]];
+    interactive = origins[[indices]];
+    If[interactive === {}, Return[common, Block]];
+    If[ ! AllTrue[
+        interactive
+        ,
+        Function[row,
+            StringQ[row["Source"]]
+            && IntegerQ[row["Group"]]
+            && IntegerQ[row["TacticIndex"]]
+            && 1 <= row["Group"] <= row["TacticIndex"]
+            && MatchQ[row["Children"], {___String}]
+            && AssociationQ[row["Scopes"]]
+            && Sort[Keys[row["Scopes"]]] === Sort[row["Children"]]
+            && AllTrue[Values[row["Scopes"]], MatchQ[#, {(True | False)...}]&]
+        ]
+    ] || Lookup[interactive, "TacticIndex"] =!= indices || ! OrderedQ[Lookup[interactive, "Group"]],
+        bridgeFailure["TacticMetadata", "The recorded command groups disagree with the tactic order.", {}]
+    ];
+    Join[common, <|"Method" -> "Interactive", "Steps" -> interactive, "Commands" -> interactiveCommands[interactive]|>]
+]
+
+recordedProofTrace[proof_TypeTheoryProof] := With[{actions = proof["Tactics"]},
+    proofTraceData[HoldComplete[actions]]
+]
+
+recordedProofTrace[env_TypeTheoryEnvironment, name_] := catchBridgeFailure @ Block[{record, saved, annotation},
+    record = replayRecord[env, name];
+    If[! AssociationQ[record] || record["Kind"] =!= "Theorem", bridgeFailure["TheoremExpected", "There is no theorem named `1` in this environment.", {HoldForm[name]}]];
+    annotation = Lookup[record, "Annotation", None];
+    saved = If[AssociationQ[annotation], Lookup[annotation, "LeanLink", None], None];
+    If[saved =!= None && (! AssociationQ[saved] || saved["Version"] =!= 1 || saved["Name"] =!= name), bridgeFailure["TacticMetadata", "This LeanLink record does not identify the requested theorem.", {}]];
+    proofTraceData[Lookup[record, "Tactics", None], saved]
+]

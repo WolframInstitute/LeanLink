@@ -36,17 +36,21 @@ VerificationTest[
 ]
 
 VerificationTest[
-    Block[{file = FileNameJoin[{CreateDirectory[], "steps.tte"}], opened, script, source, original},
+    Block[{file = FileNameJoin[{CreateDirectory[], "steps.tte"}], opened, script, source, original, trace},
         WithCleanup[
             Export[file, $transitiveReplay["Environment"]];
             opened = TypeTheoryEnvironment[File[file], "Check" -> True];
             script = opened["FinalGoal"]["Tactics"];
             original = Information[TypeTheoryTerm["FinalGoal", opened], "Annotation"]["LeanLink"]["InputProof"];
+            trace = LeanTacticTrace[opened, "FinalGoal"];
             source = TypeTheoryToLean[opened, $transitiveObject];
             {
                 TrueQ[Information[opened, "Provenance"]["Checked"]]
                 ,
                 script === $transitiveReplay["Tactics"]
+                && trace["ActionNames"] === Cases[script, TypeTheoryTactic[name_String, ___] :> name]
+                && trace["InputProof"] === original
+                && trace["ProofObject"] === $transitiveReplay["Links"]["FinalGoal"]
                 ,
                 source === $transitiveReplay["Source"]
                 ,
