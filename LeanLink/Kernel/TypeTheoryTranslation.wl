@@ -1637,11 +1637,11 @@ $typeTheoryLibraryNames = <||>
    once in a session *)
 
 (* A goal over the prelude and user symbols needs no other library.
-   The same holds for a tactic applied to a Lean import rooted at the
-   empty store. Its strings name Lean constants. The goal printer adds
-   LeanLinkGoalProbe and the exporter identifies the local theorem by
-   its recorded script. Preserve the library lookup for mixed stores. *)
-typeTheoryLibraryNames[env_, prelude_, requested_] := Block[{keys = Keys[env], strings, known = Select[Keys[prelude], StringQ]},
+   The same holds for Lean constants imported over the empty store.
+   Their names are strings, including inside recursor keys. Only the
+   tactic and goal printers may add a local target to that set. Preserve
+   the library lookup for mixed stores and the default term syntax. *)
+typeTheoryLibraryNames[env_, prelude_, requested_] := Block[{keys = Keys[env], strings, known = Select[Keys[prelude], StringQ], tactic = TrueQ[$renderGoal] || $exportProofStyle === "Tactics"},
     strings = Select[keys, StringQ];
     If[SubsetQ[known, strings], Return[AssociationMap[True&, strings], Block]];
     With[{library = If[StringQ[First[env]["LibraryName"]], First[env], First[env]["Library"]]},
@@ -1649,10 +1649,8 @@ typeTheoryLibraryNames[env_, prelude_, requested_] := Block[{keys = Keys[env], s
             MatchQ[library, _Symbol] && StringQ[library["LibraryName"]],
                 AssociationMap[True&, Select[Keys[TypeTheoryEnvironment[library]], StringQ]]
             ,
-            library === None
-                && (TrueQ[$renderGoal] || $exportProofStyle === "Tactics")
-                && AllTrue[keys, MatchQ[#, _String | InductiveRecursor[_String] | InductiveRecursor[_String, _Integer]] || MemberQ[requested, #]&],
-                $rawTacticImport = True;
+            library === None && AllTrue[keys, MatchQ[#, _String | InductiveRecursor[_String] | InductiveRecursor[_String, _Integer]] || (tactic && MemberQ[requested, #])&],
+                $rawTacticImport = tactic;
                 <||>
             ,
             True,

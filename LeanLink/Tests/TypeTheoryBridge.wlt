@@ -250,6 +250,19 @@ VerificationTest[
     TestID -> "LeanToTypeTheory-quotients-are-TypeTheory's-own"
 ]
 
+VerificationTest[
+    Internal`InheritedBlock[
+        {Wolfram`LeanLink`Private`typeTheoryLibraryNames}
+        ,
+        Wolfram`LeanLink`Private`typeTheoryLibraryNames[] := Throw["UnexpectedLibraryLoad", "LeanImport"];
+        Catch[StringQ[TypeTheoryToLean[$funext, "funext"]], "LeanImport"]
+    ]
+    ,
+    True
+    ,
+    TestID -> "Exporting-a-standalone-Lean-import-does-not-build-unrelated-TypeTheory-libraries"
+]
+
 (* under rules without quotients they are axioms, computing by rewrite rules where the rules allow those *)
 VerificationTest[
     With[{
