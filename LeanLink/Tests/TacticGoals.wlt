@@ -122,6 +122,46 @@ VerificationTest[
     TestID -> "Omega-on-a-prelude-goal-retains-the-registered-natural-number-comparisons"
 ]
 
+VerificationTest[
+    Block[{goal, script = "by\n  intro a\n  apply Exists.intro\n  rfl", checked},
+        goal = TypeTheoryProof[ForAll[{Typed[a, NonNegativeIntegers]}, Exists[{Typed[n, NonNegativeIntegers]}, n == a]], TypeTheoryEnvironment["Prelude"]];
+        checked = {LeanTacticReplay[goal, script, "Name" -> "WitnessByUnification"], LeanTacticReplay[goal, script, "Name" -> "WitnessByStepRules", Method -> "StepLemmas"]};
+        AllTrue[
+            checked
+            ,
+            Function[r,
+                AssociationQ[r]
+                && r["Proof"]["Goals"] === {}
+                && r["Axioms"] === {}
+                && AllTrue[r["Steps"], IntegerQ[#["TacticIndex"]]&]
+                && TypeTheoryToLean[r["Environment"], r["Name"], "ProofStyle" -> "Tactics"] === r["LeanSource"]
+            ]
+        ] && Last[checked]["Method"] === "StepLemmas"
+    ]
+    ,
+    True
+    ,
+    TestID -> "One-tactic-closes-a-goal-and-the-sibling-witness-that-it-determines"
+]
+
+VerificationTest[
+    Block[{lean = LeanImportString["theorem chained (a b c : Nat) (h1 : a <= b) (h2 : b <= c) : a <= c := by\n  apply Nat.le_trans\n  exact h1\n  exact h2\n"], checked},
+        WithCleanup[
+            checked = {LeanTacticReplay[lean, "chained"], LeanTacticReplay[lean, "chained", Method -> "StepLemmas"]};
+            AllTrue[
+                checked,
+                Function[r, AssociationQ[r] && r["Proof"]["Goals"] === {} && r["Axioms"] === {} && MatchQ[r["KernelCheck"], _Success] && ! KeyExistsQ[r["Proof"]["Environment"], "chained"]]
+            ] && Last[checked]["Method"] === "StepLemmas"
+            ,
+            LeanFreeEnvironment[lean]
+        ]
+    ]
+    ,
+    True
+    ,
+    TestID -> "An-exact-premise-also-fixes-the-middle-term-of-a-transitivity-step"
+]
+
 Clear[$freshGoal, $fromGoal, $goalScript]
 
 EndTestSection[]

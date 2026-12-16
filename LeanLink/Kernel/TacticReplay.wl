@@ -609,6 +609,17 @@ ruleDeclaration[entry_, names_, levels_, values_] := Block[{args = entry["parame
     Construct[TypeTheoryDefinition, names[entry["id"]], Typed[value, type], "UniverseParameters" -> levels]
 ]
 
+(* One tactic can close a goal and, by unification, a sibling goal that
+   an earlier step left open. Lean types the closed goal with the value
+   of that sibling, so its assignment refers to the same checked value. *)
+simultaneousValues[steps_] := Block[{byID = AssociationThread[Lookup[steps, "id"], steps]},
+    DeleteDuplicates[Catenate[
+        Function[step,
+            Select[step["parameters"], Function[id, byID[id]["event"] === step["event"] && byID[id]["parameters"] === {} && AnyTrue[steps, #["id"] =!= step["id"] && MemberQ[#["children"], id]&]]]
+        ] /@ steps
+    ]]
+]
+
 replayLemmas[env_, statement_, trace_, levels_] := Block[{
     steps = trace["steps"],
     events = trace["events"],
@@ -646,7 +657,7 @@ replayLemmas[env_, statement_, trace_, levels_] := Block[{
     If[! DuplicateFreeQ[Values[names]] || AnyTrue[Values[names], KeyExistsQ[env, #]&], bridgeFailure["TacticLemmaConflict", "A step name for `1` is already in use.", {trace["name"]}]];
     heads = stepLemmaHead[#, levels]& /@ names;
     targets = replayCore[#["target"]]& /@ byID;
-    inputs = replayParameterOrder[byID, inlineValues[env, steps]];
+    inputs = replayParameterOrder[byID, Join[inlineValues[env, steps], simultaneousValues[steps]]];
     values = AssociationMap[
         Construct[
             coreHead["constantReference"]
