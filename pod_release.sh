@@ -8,6 +8,8 @@
 #     elan/        ELAN_HOME: the Lean toolchain
 #     userbase/    $UserBaseDirectory (WOLFRAM_USERBASE): the Mathlib installation, PacletPage and TypeTheory
 #     docs-cache/  LEANLINK_DOCS_CACHE: the documentation's pages and example results (see pacletpage.wl)
+#     pins/        the exact PacletPage the pages are built with (pacletpage.wl's $pacletPageVersion, from its
+#                  tag in PACLETPAGE_REPO), and TypeTheory when TYPETHEORY_PIN names an unpacked release
 #     logs/        each run's output
 #
 # On the Mac, in this checkout:
@@ -57,6 +59,9 @@ inside_env() {
 	export ELAN_HOME=/work/elan WOLFRAM_USERBASE=/work/userbase LEANLINK_DOCS_CACHE=/work/docs-cache PACLETPAGE_PARALLEL=1
 	export PATH="$ELAN_HOME/bin:$PATH"
 	mkdir -p "$ELAN_HOME" "$WOLFRAM_USERBASE" "$LEANLINK_DOCS_CACHE" /work/logs
+	# what sync pinned is what builds the pages, whatever the user base has
+	if [ -f /work/pins/PacletPage/PacletInfo.wl ]; then export PACLETPAGE_DIR=/work/pins/PacletPage; fi
+	if [ -f /work/pins/TypeTheory/PacletInfo.wl ]; then export TYPETHEORY_DIR=/work/pins/TypeTheory; fi
 }
 
 # The password, from the secret file w15 mounted, read as text and never run as shell
@@ -81,8 +86,8 @@ step_setup() {
 	git --version
 	cat > /tmp/setup.wl << EOF
 Print["kernel: ", \$Version, "; user base: ", \$UserBaseDirectory];
-Print["PacletPage: ", PacletInstall[ResourceObject["$pacletpage_resource"]]["Version"]];
-Print["TypeTheory: ", PacletInstall[ResourceObject["$typetheory_resource"]]["Version"]];
+Print["PacletPage: ", If[StringQ[Environment["PACLETPAGE_DIR"]], PacletObject[File[Environment["PACLETPAGE_DIR"]]]["Version"] <> " pinned", PacletInstall[ResourceObject["$pacletpage_resource"]]["Version"]]];
+Print["TypeTheory: ", If[StringQ[Environment["TYPETHEORY_DIR"]], PacletObject[File[Environment["TYPETHEORY_DIR"]]]["Version"] <> " pinned", PacletInstall[ResourceObject["$typetheory_resource"]]["Version"]]];
 Print["Wolfram/Parser: ", PacletInstall[ResourceObject["$parser_resource"]]["Version"]];
 PacletDirectoryLoad["/work/tree/LeanLink"];
 Quiet[Needs["Wolfram\`LeanLink\`"]];
@@ -168,6 +173,24 @@ stop_run() {
 	done
 }
 
+# The pinned PacletPage, as its tag has it, and the TypeTheory release TYPETHEORY_PIN names, to pins/ on the pod:
+# <stage directory> <pod address>
+sync_pins() {
+	version=$(sed -n 's/^\$pacletPageVersion = "\(.*\)"$/\1/p' "$repo/pacletpage.wl")
+	[ -n "$version" ] || { echo "pod_release: no \$pacletPageVersion in pacletpage.wl"; return 1; }
+	mkdir -p "$1/.pins/PacletPage" || return 1
+	git -C "${PACLETPAGE_REPO:-$HOME/src/wolfram/PacletPage}" archive "v$version" | tar -x -C "$1/.pins/PacletPage" || { echo "pod_release: no PacletPage v$version in PACLETPAGE_REPO"; return 1; }
+	if [ -n "${TYPETHEORY_PIN:-}" ]; then
+		[ -f "$TYPETHEORY_PIN/PacletInfo.wl" ] || { echo "pod_release: TYPETHEORY_PIN has no PacletInfo.wl"; return 1; }
+		mkdir -p "$1/.pins/TypeTheory" && cp -R "$TYPETHEORY_PIN/." "$1/.pins/TypeTheory/" || return 1
+	fi
+	POD_HOST=$pod sh "$kp/pod.sh" "mkdir -p ~/$dir/pins" || return 1
+	rsync -a --delete \
+		-e "ssh -i $HOME/.ssh/primeintellect_ed25519 -o UserKnownHostsFile=$kp/pod_known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o LogLevel=ERROR" \
+		"$1/.pins/" "$2:$dir/pins/" || return 1
+	POD_HOST=$pod sh "$kp/pod.sh" "cd ~/$dir/pins && grep -H -m1 '\"Version\"' */PacletInfo.wl"
+}
+
 # HEAD's committed files, which are what is released, and the shims the Mac built: the documentation and the
 # archive the pod built are kept, since a later step uses them (submit, the archive release built)
 sync_tree() {
@@ -188,6 +211,7 @@ sync_tree() {
 	rsync -a --delete --exclude /LeanLink/build/ --exclude /LeanLink/Documentation/ --exclude /LeanLink/ResourceDefinition.nb \
 		-e "ssh -i $HOME/.ssh/primeintellect_ed25519 -o UserKnownHostsFile=$kp/pod_known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o LogLevel=ERROR" \
 		"$stage/" "$addr:$dir/tree/" || exit 1
+	sync_pins "$stage" "$addr" || exit 1
 	POD_HOST=$pod sh "$kp/pod.sh" "cd ~/$dir/tree && echo \"tree \$(cat .commit): \$(find . -type f | wc -l) files, \$(ls LeanLink/LibraryResources | tr '\n' ' ')\""
 }
 
