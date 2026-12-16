@@ -104,9 +104,17 @@ stepSnapshotType[data_, goal_, id_, entry_, holes_, suspended_] := Block[{target
 (* A completed body can acquire extra lambda applications when Refine
    closes its lifted holes. A sibling may still mention a second, open
    witness. The kernel's closed comparison cannot reduce that goal.
-   Contract only applications to a bound variable. This removes one
-   lambda each time, never duplicates a term or assigns an open hole. *)
-stepBetaPass[type_] := Block[{redexes, rules},
+   Contract only applications to bound variables. A computed function
+   with explicit arguments can have the form let f := value; @f x y.
+   Eliminate that let only if f occurs once, as the head. Neither rule
+   duplicates a term or assigns an open hole. *)
+stepFunctionLetQ[term_] := With[{spine = WolframInstitute`TypeTheory`PackageScope`applicationSpine[term[[4]]]},
+    First[spine] === WolframInstitute`TypeTheory`PackageScope`boundVariable[0]
+    && Last[spine] =!= {}
+    && AllTrue[Last[spine], MatchQ[#, WolframInstitute`TypeTheory`PackageScope`boundVariable[_Integer ? Positive]]&]
+]
+
+stepBetaPass[type_] := Block[{redexes, local, rules},
     redexes = DeleteDuplicates[Cases[
         type,
         WolframInstitute`TypeTheory`PackageScope`application[_WolframInstitute`TypeTheory`PackageScope`lambdaAbstraction, _WolframInstitute`TypeTheory`PackageScope`boundVariable],
@@ -115,7 +123,8 @@ stepBetaPass[type_] := Block[{redexes, rules},
     (* The surrounding core heads hold their arguments. Compute each
        substitution before putting it back under such a head. *)
     rules = Function[redex, Verbatim[redex] -> WolframInstitute`TypeTheory`PackageScope`instantiateBoundVariable[redex[[1, 3]], redex[[2]]]] /@ redexes;
-    type /. rules
+    local = Select[DeleteDuplicates[Cases[type, _WolframInstitute`TypeTheory`PackageScope`localDefinition, {0, Infinity}]], stepFunctionLetQ];
+    type /. Join[rules, Function[term, Verbatim[term] -> WolframInstitute`TypeTheory`PackageScope`instantiateBoundVariable[term[[4]], term[[3]]]] /@ local]
 ]
 
 stepBetaForm[type_] := FixedPoint[stepBetaPass, type]
@@ -427,7 +436,7 @@ stepTelescopeText[env_, term_, scope_ : <||>, context_ : <||>] := Block[{head = 
         (* (@Eq) resumes implicit insertion before the type argument.
            Keep the @ and all arguments in the same application. *)
         If[Head[First[spine]] === coreHead["constantReference"] && StringStartsQ[fn, "(@"] && StringEndsQ[fn, ")"], fn = StringTake[fn, {2, -2}]];
-        Return["(" <> fn <> StringJoin[(" (" <> stepTelescopeText[env, #, scope, context] <> ")")& /@ Last[spine]] <> ")", Block]
+        Return[explicitApplication[fn, StringJoin[(" (" <> stepTelescopeText[env, #, scope, context] <> ")")& /@ Last[spine]], scope], Block]
     ];
     If[head === coreHead["projection"], Return["(" <> stepTelescopeText[env, term[[3]], scope, context] <> ")." <> IntegerString[term[[2]] + 1], Block]];
     If[! MemberQ[coreHead /@ {"dependentFunctionType", "lambdaAbstraction", "localDefinition"}, head], bridgeFailure["TacticStatement", "Cannot recover a let inside this goal.", {}]];

@@ -163,6 +163,23 @@ renderTacticAssignments[data_, labels_] := Block[{$renderStepDecisions = True, a
     StringRiffle[Normal[lines], "\n"]
 ]
 
+(* A tactic elaborator may resolve terms using the enclosing term's
+   local context. An interactive step starts in that context, whereas
+   an intro in one large by block changes only the goal. If Lean rejects
+   the flat script, let the last command elaborate inside the goal where
+   it ran. Never introduce a second block for a multi-goal command. *)
+terminalCommand[states_, script_] := Block[{position, before, text},
+    position = Length[script];
+    While[position > 0 && script[[position]] === issuedCommand[""], position--];
+    If[position <= 1 || ! MatchQ[script[[position]], issuedCommand[_String]], Return[script, Block]];
+    before = tacticProofData[states[[position]]];
+    If[Length[before["Goals"]] =!= 1 || Length[before["Metavariables"][First[before["Goals"]]]["Context"]] === 0, Return[script, Block]];
+    $canNestCommand = True;
+    If[! TrueQ[$nestCommand], Return[script, Block]];
+    text = First[script[[position]]];
+    ReplacePart[script, position -> issuedCommand["exact (by\n  " <> StringReplace[text, "\n" -> "\n  "] <> "\n)"]]
+]
+
 (* Always rerun the recorded tactics with the target absent. Prefer the
    familiar Lean commands when the script has that form. More general
    scripts export the checked assignments from exactly the same run. *)
@@ -171,7 +188,7 @@ tacticScriptText[key_, tactics_] := Block[{direct, data, labels, states, text, a
     If[! KeyExistsQ[$exportProofStates, key], AssociateTo[$exportProofStates, key -> assignmentState[key, tactics, direct]]];
     {data, labels, states} = $exportProofStates[key];
     If[ direct,
-        text = catchBridgeFailure[renderLeanTactics[states, authored]];
+        text = catchBridgeFailure[renderLeanTactics[states, terminalCommand[states, authored]]];
         If[StringQ[text], Return[text, Block]];
         If[! MatchQ[text, Failure["UnsupportedTacticArgument" | "UnsupportedTypeTheoryTactic", _]], Throw[text, $bridgeTag]]
     ];

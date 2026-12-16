@@ -8,6 +8,39 @@ $contextNat = TypeTheoryProof[ForAll[{Typed[n, NonNegativeIntegers]}, 0 + n == n
 
 If[ MemberQ[$contextNat["Properties"], "CoreGoals"],
     VerificationTest[
+        Block[{lean, goal, solved, env, source, recovered},
+            lean = LeanImportString["import Lean
+elab \"check_outer\" t:term : tactic => do
+  discard <| Lean.Elab.Term.elabType t
+theorem prepared {X : Type} (x y : X) (h : x = y) : y = x := h.symm"];
+            WithCleanup[
+                goal = LeanToTypeTheory[lean, "prepared", "ProofStyle" -> "Goal"];
+                solved = LeanTactic[{"intro X x y h", "check_outer X\nexact h.symm"}][goal, "LeanEnvironment" -> lean];
+                env = TypeTheoryEnvironment[solved["Environment"], {TypeTheoryTheorem["ExplicitAnswer", solved]}];
+                source = TypeTheoryToLean[env, "ExplicitAnswer", "ProofStyle" -> "Tactics", "LeanEnvironment" -> lean];
+                recovered = Block[{Wolfram`LeanLink`Private`$issuedSteps = <||>},
+                    TypeTheoryToLean[env, "ExplicitAnswer", "ProofStyle" -> "Tactics"]
+                ];
+                solved["CoreGoals"] === {}
+                && TypeTheoryAxiomClosure[solved] === <||>
+                && ! KeyExistsQ[env, "prepared"]
+                && env["ExplicitAnswer"]["Tactics"] === solved["Tactics"]
+                && StringQ[source]
+                && StringContainsQ[source, "check_outer X"]
+                && StringContainsQ[source, "exact h.symm"]
+                && StringQ[recovered]
+                && StringContainsQ[recovered, "TypeTheory step"]
+                && StringFreeQ[recovered, "check_outer" | "h.symm" | "sorry"]
+                ,
+                LeanFreeEnvironment[lean]
+            ]
+        ]
+        ,
+        True
+        ,
+        TestID -> "Step-elaborators-see-introduced-locals-and-recovered-assignments-keep-implicit-arguments"
+    ];
+    VerificationTest[
         Block[{start, kept, cleared, proof, env, source},
             start = LeanTactic[{"intro n", "let x := n"}][$contextNat];
             kept = LeanTactic["have h : x = n := rfl"][start];

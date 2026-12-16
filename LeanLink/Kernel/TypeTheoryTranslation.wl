@@ -1459,6 +1459,8 @@ TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPa
     $leanClasses,
     $exportProofStyle = OptionValue["ProofStyle"],
     $assignmentSyntax = False,
+    $canNestCommand = False,
+    $nestCommand = False,
     $exportProofStates = <||>,
     $exportPrefix = None,
     $exportDeclarations,
@@ -1518,6 +1520,11 @@ TypeTheoryToLean[environment_TypeTheoryEnvironment, names_List, opts : OptionsPa
     If[ $exportProofStyle === "Tactics" && needed =!= {},
         theorems = Select[needed, MatchQ[$declarationIndex[#], _TypeTheoryTheorem]&];
         verdict = catchBridgeFailure[verifyTacticExport[source, leanEnvironment, theorems, needed]];
+        If[ $canNestCommand && MatchQ[verdict, Failure["LeanTacticSyntax", _]],
+            $nestCommand = True;
+            source = declarationSource[needed];
+            verdict = catchBridgeFailure[verifyTacticExport[source, leanEnvironment, theorems, needed]]
+        ];
         If[ MatchQ[verdict, Failure["LeanTacticSyntax", _]],
             (* Lean can infer different implicit arguments for surface tactics.
                Keep the individual assignments and write their arguments
@@ -1881,7 +1888,22 @@ $naturalOperations = <|HoldComplete[Plus] -> "+", HoldComplete[Times] -> "*", Ho
 
 applicationText[head_HoldComplete, {x_, y_}, scope_Association] /; (TrueQ[$renderGoal] || ($exportProofStyle === "Tactics" && ! TrueQ[$assignmentSyntax])) && KeyExistsQ[$naturalOperations, head] && ! KeyExistsQ[scope, head] := "((" <> heldLeanText[x, scope] <> " : Nat) " <> $naturalOperations[head] <> " (" <> heldLeanText[y, scope] <> " : Nat))"
 
-applicationText[head_HoldComplete, arguments_List, scope_Association] := "(" <> headText[head, scope] <> StringJoin[Function[argument, " " <> argumentText[argument, scope]] /@ arguments] <> ")"
+(* The argument list includes implicit parameters too. Lean accepts
+   @name but rejects @(fun ...). Give a computed function a local name
+   so elaboration cannot silently supply an extra implicit argument. *)
+explicitApplication[function_String, arguments_String, scope_Association] := Block[{name},
+    If[StringStartsQ[function, "@"], Return["(" <> function <> arguments <> ")", Block]];
+    If[! StringStartsQ[function, "("], Return["(@" <> function <> arguments <> ")", Block]];
+    name = freshIdentifier[HoldComplete["leanLinkApply"], scope];
+    While[StringContainsQ[arguments, "@" <> name] || MemberQ[Values[scope], name], name = name <> "'"];
+    "(let " <> name <> " := " <> function <> "; @" <> name <> arguments <> ")"
+]
+
+applicationText[head_HoldComplete, arguments_List, scope_Association] := explicitApplication[
+    headText[head, scope],
+    StringJoin[Function[argument, " " <> argumentText[argument, scope]] /@ arguments],
+    scope
+]
 
 (* Sort u is two words, so as an argument it is parenthesized; every other term is one word or comes
    parenthesized already *)
