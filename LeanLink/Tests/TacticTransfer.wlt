@@ -16,6 +16,7 @@ theorem poly {α : Type u} (a : α) : a = a := rfl
 theorem inhabited {α : Type u} (a : α) : Nonempty α := ⟨a⟩
 theorem simple : True := by trivial
 theorem arithmetic : (2 : Nat) + 2 = 4 := by rfl
+theorem bits (x y : BitVec 8) : x ^^^ y ^^^ x = y := by bv_decide
 macro \"close_zero\" : tactic => `(tactic| simp)
 elab \"live_only\" : tactic => do
   unless (← getEnv).mainModule == `LeanLinkState do
@@ -272,6 +273,33 @@ If[ MemberQ[$transferQuestion["Properties"], "CoreGoals"],
         True
         ,
         TestID -> "Recompute-a-native-step-after-transfer-with-and-without-live-command-history"
+    ];
+    VerificationTest[
+        Block[{state, proof, env, source, native},
+            state = LeanTactic[{"intro x y", "bv_decide"}][LeanState[$transferLean, "Live.bits"]];
+            proof = LeanToTypeTheory[state];
+            If[! MatchQ[proof, TypeTheoryProof[_Association]] || proof["CoreGoals"] =!= {} || KeyExistsQ[proof["Environment"], "Live.bits"], Return[False, Block]];
+            native = Select[Keys[TypeTheoryAxiomClosure[proof]], StringQ[#] && StringContainsQ[#, "._native."]&];
+            env = TypeTheoryEnvironment[proof["Environment"], {TypeTheoryTheorem["Bits", proof]}];
+            source = TypeTheoryToLean[env, "Bits", "ProofStyle" -> "Tactics", "LeanEnvironment" -> $transferLean];
+            MatchQ[native, {name_String} /; StringContainsQ[name, ".bv_decide."]]
+            && ! FreeQ[proof["Tactics"], name_String /; StringContainsQ[name, "._cert_def_"]]
+            && FreeQ[proof["Tactics"], "String.ofList"]
+            && StringQ[source]
+            && StringContainsQ[source, "bv_decide"]
+            && StringFreeQ[source, "LeanLinkState." | "axiom " | "sorry"]
+            && MatchQ[
+                Block[{Wolfram`LeanLink`Private`$issuedSteps = <||>},
+                    TypeTheoryToLean[env, "Bits", "ProofStyle" -> "Tactics", "LeanEnvironment" -> $transferLean]
+                ]
+                ,
+                Failure["LeanTacticCertificate", _]
+            ]
+        ]
+        ,
+        True
+        ,
+        TestID -> "A-bit-vector-decision-refers-to-its-certificate-as-a-checked-definition"
     ]
     ,
     VerificationTest[MatchQ[LeanToTypeTheory[$transferOpen], Failure["RefineUnavailable", _]], True, TestID -> "Open-assignments-require-Refine"]

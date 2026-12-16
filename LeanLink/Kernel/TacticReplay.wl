@@ -375,7 +375,47 @@ replayEqualQ[env_, first_, second_] := SameQ[first, second] || TrueQ[
 
 initialReplay[env_, statement_, levels_] := WolframInstitute`TypeTheory`PackageScope`newProofState[env, statement, HoldComplete /@ levels]
 
-replayAction[proof_, tactic_, id_] := With[{after = tactic[proof]},
+(* A native decision procedure names its inputs through generated
+   definitions and assumes only the Boolean result. Lean's assignment
+   inlines those definitions, while the assumption still refers to them.
+   An inlined certificate string is thousands of applications deep. Use
+   the definitions the assumption already depends on. TypeTheory checks
+   the resulting term like any other. *)
+$decisionAssumption = "._native." ~~ ("native_decide" | "decide" | "bv_decide") ~~ ".ax_"
+
+decisionDefinitions[environment_, axiom_String] := With[{prefix = First[StringSplit[axiom, "._native.", 2]] <> ".", record = WolframInstitute`TypeTheory`PackageScope`constantRecord[environment, HoldComplete[axiom]]},
+    If[ ! AssociationQ[record] || ! KeyExistsQ[record, "Type"],
+        {},
+        DeleteDuplicates[Cases[record["Type"], WolframInstitute`TypeTheory`PackageScope`constantReference[HoldComplete[name_String], {}] /; StringStartsQ[name, prefix] :> name, {0, Infinity}]]
+    ]
+]
+
+decisionValues[environment_, term_] := Block[{axioms, names},
+    axioms = DeleteDuplicates[Cases[term, WolframInstitute`TypeTheory`PackageScope`constantReference[HoldComplete[name_String], _] /; StringContainsQ[name, $decisionAssumption] :> name, {0, Infinity}]];
+    names = Union @@ (decisionDefinitions[environment, #]& /@ axioms);
+    Association[
+        Function[name,
+            With[{record = WolframInstitute`TypeTheory`PackageScope`constantRecord[environment, HoldComplete[name]]},
+                If[AssociationQ[record] && KeyExistsQ[record, "Value"] && FreeQ[record["Value"], _Missing] && Lookup[record, "UniverseParameters", {}] === {}, name -> record["Value"], Nothing]
+            ]
+        ] /@ names
+    ]
+]
+
+shareDecisionDefinitions[proof_, TypeTheoryTactic["Refine", term_, rest___]] := With[{values = ReverseSortBy[decisionValues[proof["Environment"], term], LeafCount]},
+    If[ Length[values] === 0,
+        TypeTheoryTactic["Refine", term, rest]
+        ,
+        (* The tactic holds its arguments. *)
+        With[{shared = term /. KeyValueMap[Function[{name, value}, Verbatim[value] -> WolframInstitute`TypeTheory`PackageScope`constantReference[HoldComplete[name], {}]], values]},
+            TypeTheoryTactic["Refine", shared, rest]
+        ]
+    ]
+]
+
+shareDecisionDefinitions[_, tactic_] := tactic
+
+replayAction[proof_, tactic_, id_] := With[{after = shareDecisionDefinitions[proof, tactic][proof]},
     If[! MatchQ[after, TypeTheoryProof[_Association]], Throw[Failure["TacticStepRejected", <|"Goal" -> id, "Reason" -> If[FailureQ[after], First[after], "InvalidProofState"]|>], $bridgeTag]];
     after
 ]
@@ -1074,7 +1114,7 @@ decodedOrigin[text_String, name_String, selector_ : None] := Block[{item},
     item = Quiet[ImportString[text, "RawJSON"]];
     If[! AssociationQ[item], Return[None, Block]];
     If[(name === "Focus") =!= (item["Kind"] === "LeanFocus"), Return[None, Block]];
-    If[name === "Focus" && (item["Selector"] =!= selector || (IntegerQ[selector] && item["Position"] =!= selector)),
+    If[ name === "Focus" && (item["Selector"] =!= selector || (IntegerQ[selector] && item["Position"] =!= selector)),
         bridgeFailure["TacticMetadata", "The recorded Lean command selects a different goal.", {}]
     ];
     item /. Null -> None
@@ -1162,14 +1202,20 @@ proofTraceData[held_, saved_ : None] := catchBridgeFailure @ Block[{names, origi
             && IntegerQ[row["Group"]]
             && IntegerQ[row["TacticIndex"]]
             && 1 <= row["Group"] <= row["TacticIndex"]
-            && Switch[row["Kind"],
-                    "LeanFocus", IntegerQ[row["Position"]] && row["Position"] > 0,
-                    "LeanTactic",
-                        MatchQ[row["Children"], {___String}] && AssociationQ[row["Scopes"]] && Sort[Keys[row["Scopes"]]] === Sort[row["Children"]] &&
-                            AllTrue[Values[row["Scopes"]], MatchQ[#, {(True | False)...}]&]
-                ]
+            && Switch[ row["Kind"],
+                "LeanFocus",
+                    IntegerQ[row["Position"]] && row["Position"] > 0
+                ,
+                "LeanTactic",
+                    MatchQ[row["Children"], {___String}] && AssociationQ[row["Scopes"]] && Sort[Keys[row["Scopes"]]] === Sort[row["Children"]] && AllTrue[
+                        Values[row["Scopes"]],
+                        MatchQ[#, {(True | False)...}]&
+                    ]
+            ]
         ]
-    ] || Lookup[interactive, "TacticIndex"] =!= indices || ! OrderedQ[Lookup[interactive, "Group"]],
+    ]
+    || Lookup[interactive, "TacticIndex"] =!= indices
+    || ! OrderedQ[Lookup[interactive, "Group"]],
         bridgeFailure["TacticMetadata", "The recorded command groups disagree with the tactic order.", {}]
     ];
     Join[common, <|"Method" -> "Interactive", "Steps" -> Select[interactive, #["Kind"] === "LeanTactic"&], "Commands" -> interactiveCommands[interactive]|>]

@@ -102,6 +102,8 @@ assignmentOrder[assignments_, root_] := Block[{pending = {root}, active = <||>, 
    syntax, and the fresh assumptions must match the old ones by type. *)
 $stepDecisionName = RegularExpression["(LeanLinkStep\\.request|LeanLinkState\\.step)[0-9]+\\._native\\.(native_decide|decide|bv_decide)\\.ax_[0-9_]+"]
 
+certificateAssumptionQ[name_String] := StringMatchQ[name, $stepDecisionName] && StringContainsQ[name, ".bv_decide."]
+
 applicationText[HoldComplete["of_decide_eq_true"], {proposition_, _, HoldComplete[assumption_String]}, scope_Association] /; TrueQ[$renderStepDecisions] && StringMatchQ[assumption, $stepDecisionName] := "(show " <> heldLeanText[proposition, scope] <> " from by " <> If[StringContainsQ[assumption, ".native_decide."], "native_decide", "decide +native"] <> ")"
 
 sameDecisionTypesQ[expected_, actual_] := Block[{remaining = actual, i},
@@ -114,6 +116,22 @@ sameDecisionTypesQ[expected_, actual_] := Block[{remaining = actual, i},
         {type, expected}
     ];
     remaining === {}
+]
+
+(* A decision procedure can pass its inputs through generated definitions
+   such as a bit-vector expression and its certificate. Their names are
+   fresh too. Compare the assumptions with those inputs written out. *)
+storedDecisionType[environment_, axiom_String] := With[{reference = WolframInstitute`TypeTheory`PackageScope`constantReference},
+    WolframInstitute`TypeTheory`PackageScope`constantRecord[environment, HoldComplete[axiom]]["Type"] /.
+        KeyValueMap[Function[{name, value}, Verbatim[reference[HoldComplete[name], {}]] -> value], decisionValues[environment, reference[HoldComplete[axiom], {}]]]
+]
+
+freshDecisionType[axiom_String] := With[{reference = WolframInstitute`TypeTheory`PackageScope`constantReference, prefix = First[StringSplit[axiom, "._native.", 2]] <> ".", type = fieldTerm[axiom, "Type"]},
+    type /. (
+        Function[name,
+            Verbatim[reference[HoldComplete[name], {}]] -> fieldTerm[name, "Term"]
+        ] /@ DeleteDuplicates[Cases[type, reference[HoldComplete[name_String], {}] /; StringStartsQ[name, prefix] :> name, {0, Infinity}]]
+    )
 ]
 
 (* The TypeTheory closure includes registrations for primitive operations.
@@ -133,8 +151,8 @@ checkStepDecisions[compiled_, key_, axioms_, needed_] := Block[{term, closure, n
         bridgeFailure["LeanTacticExportCheck", "The Lean proof of `1` introduced additional assumptions `2`.", {First[key], actual}]
     ];
     $goalAliases = goalExportNames[needed, TypeTheoryEnvironment["Prelude"]];
-    types = Function[name, WolframInstitute`TypeTheory`PackageScope`constantRecord[$environment, name]["Type"]] /@ original;
-    fresh = withImportState[extractHandle[compiled], fieldTerm[#, "Type"]& /@ actual];
+    types = Function[name, storedDecisionType[$environment, First[name]]] /@ original;
+    fresh = withImportState[extractHandle[compiled], freshDecisionType /@ actual];
     If[! sameDecisionTypesQ[types, fresh], bridgeFailure["TacticDecisionChanged", "The native decisions for `1` have different computation assumptions.", {First[key]}]]
 ]
 
@@ -151,6 +169,11 @@ renderTacticAssignments[data_, labels_] := Block[{$renderStepDecisions = True, a
         statement = assignmentClosure[current["Type"], context, "dependentFunctionType"];
         term = assignmentClosure[term, context, "lambdaAbstraction"];
         {step, action} = labels[id];
+        (* A bit-vector decision assumes the check of a solver certificate.
+           Only the original command gives that assumption again. *)
+        If[ ! FreeQ[term, HoldComplete[_String ? certificateAssumptionQ]],
+            bridgeFailure["LeanTacticCertificate", "Step `1` assumes the check of a bit-vector certificate. Give the original Lean command to reissue it.", {step}]
+        ];
         note = "  -- TypeTheory step " <> ToString[step] <> "  " <> action;
         part = assignmentCoreText[data["Environment"], term, scope];
         lines["Append", note];
