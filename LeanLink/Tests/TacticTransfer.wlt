@@ -13,6 +13,7 @@ theorem successor (n : Nat) : ∃ f : Nat → Nat, f n = Nat.succ n := ⟨Nat.su
 theorem functions (n : Nat) : ∃ f g : Nat → Nat, f n = g n := ⟨id, id, rfl⟩
 theorem swap (p q : Prop) (h : p ∧ q) : q ∧ p := ⟨h.2, h.1⟩
 theorem poly {α : Type u} (a : α) : a = a := rfl
+theorem inhabited {α : Type u} (a : α) : Nonempty α := ⟨a⟩
 theorem simple : True := by trivial
 theorem arithmetic : (2 : Nat) + 2 = 4 := by rfl
 macro \"close_zero\" : tactic => `(tactic| simp)
@@ -90,6 +91,34 @@ VerificationTest[
 ]
 
 If[ MemberQ[$transferQuestion["Properties"], "CoreGoals"],
+    VerificationTest[
+        Block[{start, prefix, last, native, state, open, first, second, whole, env, source},
+            start = LeanState[$transferLean, "Live.inhabited"];
+            prefix = {"intro α a", "let rec pick : Nat → α\n  | 0 => a\n  | n+1 => pick n"};
+            last = "exact ⟨pick 3⟩";
+            native = LeanTactic[prefix][start];
+            state = LeanTactic[last][native];
+            open = LeanToTypeTheory[native];
+            first = LeanTactic[last][open, "LeanEnvironment" -> $transferLean];
+            second = LeanToTypeTheory[state];
+            whole = LeanTactic[StringRiffle[Append[prefix, last], "\n"]][LeanToTypeTheory[start], "LeanEnvironment" -> $transferLean];
+            env = TypeTheoryEnvironment[first["Environment"], {TypeTheoryTheorem["Picked", first]}];
+            source = TypeTheoryToLean[env, "Picked", "ProofStyle" -> "Tactics", "LeanEnvironment" -> $transferLean];
+            state["Complete"]
+            && state["Axioms"] === {}
+            && Length[First[open["CoreGoals"]]["Context"]] === 3
+            && AllTrue[{first, second, whole}, #["CoreGoals"] === {} && TypeTheoryAxiomClosure[#] === <||>&]
+            && ! KeyExistsQ[env, "Live.inhabited"]
+            && env["Picked"]["Tactics"] === first["Tactics"]
+            && StringQ[source]
+            && StringContainsQ[source, "let rec pick"]
+            && StringContainsQ[source, last]
+        ]
+        ,
+        True
+        ,
+        TestID -> "Open-completed-and-single-step-proofs-share-the-same-local-recursive-function"
+    ];
     VerificationTest[
         Internal`InheritedBlock[
             {Wolfram`LeanLink`Private`stepRequest, Wolfram`LeanLink`Private`captureTheorems, Wolfram`LeanLink`Private`compileGoal, Wolfram`LeanLink`Private`$applyTacticFn}

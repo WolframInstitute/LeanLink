@@ -1727,7 +1727,7 @@ callGraph[data_Association, opts___Rule] := Block[{
                 {typeRefs, termRefs} = getRefsFor[src];
                 allRefs = Union[typeRefs, termRefs];
                 (* Match code.lean isInternalName *)
-                allRefs = Select[DeleteCases[allRefs, src], ! StringContainsQ[#, "._" | ".match_" | ".proof_" | "._uniq" | ".brecOn" | ".below" | ".casesOn" | ".noConfusion"]&];
+                allRefs = Select[DeleteCases[allRefs, src], ! StringContainsQ[#, "._" | (".match_" ~~ DigitCharacter) | ".proof_" | "._uniq" | ".brecOn" | ".below" | ".casesOn" | ".noConfusion"]&];
                 Do[
                     classifyEdge = Which[
                         MemberQ[termRefs, ref] && MemberQ[typeRefs, ref],
@@ -1742,7 +1742,7 @@ callGraph[data_Association, opts___Rule] := Block[{
                     AppendTo[edgeList, {src, ref, classifyEdge}];
                     If[ ! KeyExistsQ[nodes, ref],
                         AssociateTo[nodes, ref -> True];
-                        getRefsFor[ref];(* pre-cache kind *)
+                        getRefsFor[ref]; (* pre-cache kind *)
                         AppendTo[newFrontier, ref]
                     ]
                     ,
@@ -3006,7 +3006,33 @@ Options[LeanImport] = {"ProjectDir" -> Automatic, "Imports" -> {}, "Filter" -> "
 (* Internal name patterns to filter out *)
 
 (* "._@." marks a name with macro scopes, made by hygiene; such a name is not found again from its string *)
-$internalPatterns = "_cstage1" | "_cstage2" | "_rarg" | "_sunfold" | "_unsafe_rec" | ".match_" | ".rec" | ".recOn" | ".casesOn" | ".brecOn" | ".binductionOn" | ".below" | ".ibelow" | ".noConfusion" | ".noConfusionType" | "._sizeOf" | ".sizeOf_spec" | ".inj" | ".injEq" | "._@."
+(* The native partitioner accepts literal substrings. Lean numbers its
+   generated matchers. A name such as match_coefficients is public. *)
+$internalPatterns = Alternatives @@ Join[
+    {
+        "_cstage1",
+        "_cstage2",
+        "_rarg",
+        "_sunfold",
+        "_unsafe_rec",
+        ".rec",
+        ".recOn",
+        ".casesOn",
+        ".brecOn",
+        ".binductionOn",
+        ".below",
+        ".ibelow",
+        ".noConfusion",
+        ".noConfusionType",
+        "._sizeOf",
+        ".sizeOf_spec",
+        ".inj",
+        ".injEq",
+        "._@."
+    }
+    ,
+    (".match_" <> IntegerString[#])& /@ Range[0, 9]
+]
 
 isInternalName[name_String] := StringContainsQ[name, $internalPatterns]
 

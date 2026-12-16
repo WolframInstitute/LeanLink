@@ -6,7 +6,7 @@ $recursiveSource = Import[FileNameJoin[{Wolfram`LeanLink`Private`$PacletRoot, "T
 
 $recursiveLean = LeanImportString[$recursiveSource]
 
-$recursiveNames = ("Sample." <> #)& /@ {"evenSide", "oddSide", "leftSide", "rightSide", "directSelf", "directCases", "termCases"}
+$recursiveNames = ("Sample." <> #)& /@ {"evenSide", "oddSide", "leftSide", "rightSide", "directSelf", "directCases", "termCases", "match_coefficients", "localWitness", "indexed"}
 
 VerificationTest[
     $recursiveBatch = LeanTacticReplay[$recursiveLean, All];
@@ -61,6 +61,34 @@ VerificationTest[
     True
     ,
     TestID -> "A-different-recursive-callee-cannot-use-the-original-proof"
+]
+
+VerificationTest[
+    With[{results = $recursiveBatch["Proofs"]},
+        And @@ MapThread[
+            Function[{name, size},
+                With[{proof = results[name]},
+                    Length[proof["Steps"]] === size && AllTrue[proof["Steps"], IntegerQ[#["SourceEvent"]]&] && proof["Axioms"] === {}
+                ]
+            ]
+            ,
+            {{"Sample.match_coefficients", "Sample.localWitness"}, {3, 2}}
+        ]
+    ]
+    ,
+    True
+    ,
+    TestID -> "Let-rec-captures-the-local-arguments-and-universes-but-never-the-theorem"
+]
+
+VerificationTest[
+    With[{proof = $recursiveBatch["Proofs"]["Sample.indexed"]},
+        Lookup[proof["Steps"], "Source"] === {"rfl"} && MemberQ[Lookup[proof["Trace"]["signatureEvents"], "source"], "by exact Nat.lt_succ_self n"]
+    ]
+    ,
+    True
+    ,
+    TestID -> "Tactics-inside-the-statement-do-not-replace-the-proof-of-that-statement"
 ]
 
 VerificationTest[

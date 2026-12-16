@@ -1056,6 +1056,43 @@ private def basicStep (ps : ProofState) (tacticStr : String) : MetaM (List MVarI
       | _ => throwError s!"unsupported tactic: {tacticName}"
     return newGoals ++ ps.goals.tail!
 
+-- MutualClosure assigns the placeholder of a lifted let-rec before Lean
+-- computes its universe parameters. The declaration compiler fixes its
+-- own expressions later. A saved goal also needs the same parameters.
+def finishLocalLevels (names : Std.HashMap Name (List Level)) (term : Expr) : Expr :=
+  if names.isEmpty then term else term.replace fun
+    | .const n [] => names[n]?.map (mkConst n ·)
+    | _ => none
+
+/-- In a declaration Lean lifts local recursive functions after elaborating
+    the body. An interactive step has no enclosing declaration. Run this
+    part of the declaration elaborator on the local definitions alone,
+    preserving the actual closures assigned to the tactic's metavariables. -/
+def finishTacticLocals (goals : List MVarId) : Elab.Term.TermElabM Unit := do
+  let pending ← Elab.Term.getLetRecsToLift
+  if pending.isEmpty then return
+  let defs ← Elab.Term.MutualClosure.main #[] #[] #[] #[] pending
+  let defs ← Elab.levelMVarToParamTypesPreDecls defs
+  let defs ← Elab.instantiateMVarsAtPreDecls defs
+  let defs ← Elab.fixLevelParams defs (← Elab.Term.getLevelNames) []
+  let defs := defs.map fun d =>
+    { d with modifiers := { d.modifiers with computeKind := .noncomputable } }
+  Elab.addPreDefinitions ({}, #[]) defs
+  let mut levels : Std.HashMap Name (List Level) := {}
+  for d in defs do
+    if !d.levelParams.isEmpty then
+      levels := levels.insert d.declName (d.levelParams.map mkLevelParam)
+  for localFn in pending do
+    let id := localFn.mvarId
+    let some value ← getExprMVarAssignment? id | throwError "missing local function {localFn.declName}"
+    let value := finishLocalLevels levels value
+    modifyMCtx fun m => { m with eAssignment := m.eAssignment.insert id value }
+    for g in goals do
+      g.modifyDecl fun d =>
+        if d.lctx.contains localFn.fvarId then
+          { d with lctx := d.lctx.setKind localFn.fvarId .default }
+        else d
+
 -- Use the same tactic category and elaborators as a Lean by block.
 -- The old state stays usable on both success and failure.
 private def evaluateStep (ps : ProofState) (decl : Name) (text : String) (syntax? : Option Syntax) :
@@ -1068,6 +1105,7 @@ private def evaluateStep (ps : ProofState) (decl : Name) (text : String) (syntax
           Elab.Tactic.setGoals ps.goals
           Elab.Tactic.evalTactic stx[1]
         Elab.Term.synthesizeSyntheticMVarsNoPostponing
+        finishTacticLocals goals
         goals.filterM fun g => return !(← g.isAssigned)
     if goals.eraseDups.length != goals.length then throwError "duplicated goal"
     let value ← instantiateMVars (mkMVar ps.root)

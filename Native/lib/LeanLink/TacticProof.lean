@@ -45,6 +45,7 @@ structure Event where
   premises : Array RecPremise := #[]
   recursor? : Option Expr := none
   mutualNames : Array Name := #[]
+  localLevels : Std.HashMap Name (List Level) := {}
 
 private partial def collectEvents (acc : Array Event) (parent : Option Nat) (ctx : Option ContextInfo)
     (frame : Option TermFrame) :
@@ -306,7 +307,7 @@ private def resolve (e : Event) (expr : Expr) : Expr := Id.run do
   for context in e.ctx.mctx :: e.enclosing do
     if !term.hasMVar then break
     term := instantiate context term
-  return term
+  return finishLocalLevels e.localLevels term
 
 -- Instantiate metavariables in binder types *before* abstracting variables.
 -- E.g. the type of the second hypothesis in obtain can still refer to the
@@ -374,10 +375,24 @@ private def liftChildren (m : MetavarContext) (d : MetavarDecl)
     m := { m with eAssignment := m.eAssignment.insert id value, dAssignment := m.dAssignment.erase id }
   return (m, prefixes)
 
+-- Lean marks the local function introduced by `let rec` as an auxiliary
+-- declaration, just as it marks the theorem being defined. The former
+-- is a binder of the continuation: the parent supplies the elaborated
+-- helper (and any captured arguments) to that lambda. Keep it in the
+-- telescope. Never turn a reference to the theorem into a hypothesis.
+private def continuationContext (e : Event) (ctx : LocalContext) : LocalContext := Id.run do
+  let some owner := e.ctx.parentDecl? | return ctx
+  let mut result := ctx
+  for (id, name) in ctx.auxDeclToFullName.toList do
+    if name != owner && owner.isPrefixOf name then
+      result := result.setKind id .default
+  return result
+
 private def getGoal (steps : Steps) (g : MVarId) : Except String (Event × MetavarDecl) := do
   let some e := steps[g]? | throw s!"{g.name}: missing assignment"
   let some decl := e.info.mctxBefore.findDecl? g | throw s!"{g.name}: missing context"
-  let lctx := e.premises.foldl (fun lctx p => lctx.mkLocalDecl p.id p.id.name p.domain) decl.lctx
+  let context := continuationContext e decl.lctx
+  let lctx := e.premises.foldl (fun lctx p => lctx.mkLocalDecl p.id p.id.name p.domain) context
   return (e, { decl with lctx })
 
 private abbrev Edges := Std.HashMap MVarId (Array MVarId)
@@ -813,6 +828,21 @@ private def prepareProof (env : Environment) (levels : List Name) (name : Name)
   let group := entries.filter fun e => members.any fun m => e.ctx.parentDecl? == some m.name
   return (if event.isFrame then group.push event else group.map fun e => if e.id == event.id then event else e, steps)
 
+-- Recover the levels of lifted let-rec placeholders from their checked
+-- signatures. No theorem value is consulted. The final declaration and
+-- all of its local functions share the mutual block's level parameters.
+private def withLocalLevels (env : Environment) (owner : Name) (steps : Steps) : Steps := Id.run do
+  let mut levels : Std.HashMap Name (List Level) := {}
+  for (g, e) in steps do
+    let some d := e.info.mctxBefore.findDecl? g | continue
+    for (_, n) in d.lctx.auxDeclToFullName.toList do
+      if n == owner || !owner.isPrefixOf n || levels.contains n then continue
+      let some info := env.find? n | continue
+      if !info.levelParams.isEmpty then
+        levels := levels.insert n (info.levelParams.map mkLevelParam)
+  if levels.isEmpty then return steps
+  return steps.map fun _ e => { e with localLevels := levels }
+
 /-- Follow the assignment graph from the goal that Lean started for this by-block. -/
 private def plan (ns : RecordNames) (entries : Array Event) (steps : Steps) : Except String (MVarId × Array Json) := do
   let some outer := entries.find? (·.isFrame) <|>
@@ -835,9 +865,36 @@ private def plan (ns : RecordNames) (entries : Array Event) (steps : Steps) : Ex
       throw "a surrounding expression did not preserve all of its tactic holes"
   return (root, result)
 
+-- A tactic in the type of the declaration (e.g. the bound of a Fin
+-- index) elaborates the statement, not the proof. Keep those events
+-- separate even when Lean gives them the very same parentDecl name.
+-- Stop at the value, so signatures inside the proof stay in the proof.
+private partial def signatureRanges (stx : Syntax) : Array Syntax.Range := Id.run do
+  if stx.isOfKind `Lean.Parser.Command.declSig ||
+      stx.isOfKind `Lean.Parser.Command.optDeclSig then
+    return stx.getRange?.toArray
+  if stx.isOfKind `Lean.Parser.Command.declValSimple ||
+      stx.isOfKind `Lean.Parser.Command.declValEqns ||
+      stx.isOfKind `Lean.Parser.Command.whereStructInst then return #[]
+  return stx.getArgs.flatMap signatureRanges
+
+private def separateSignature (command : Syntax) (entries : Array Event) :
+    Array Event × Array Event := Id.run do
+  let ranges := signatureRanges command
+  if ranges.isEmpty then return (entries, #[])
+  let mut inType : Std.HashSet Nat := {}
+  for e in entries do
+    if let some parent := e.parent then
+      if inType.contains parent then inType := inType.insert e.id
+    else if let some r := e.info.stx.getRange? then
+      if ranges.any fun s => s.start <= r.start && r.stop <= s.stop then
+        inType := inType.insert e.id
+  if inType.isEmpty then return (entries, #[])
+  return entries.partition (fun e => !inType.contains e.id)
+
 def write (out : IO.FS.Handle) (env : Environment) (entries : Array Event)
     (command : Syntax) (names : Array String) (evidence : RecordNames → Event → IO Json := fun _ _ => pure .null) : IO Nat := do
-  let entries := committedEvents entries
+  let (entries, signature) := separateSignature command (committedEvents entries)
   let mut count := 0
   let mut visited : Std.HashSet Name := {}
   for entry in entries do
@@ -850,17 +907,19 @@ def write (out : IO.FS.Handle) (env : Environment) (entries : Array Event)
     let (group, ns, prepared) ← try
         let (group, steps) ← prepareProof env theoremInfo.levelParams name entries own
         let ns := recordNames group
-        pure (group, ns, plan ns group steps)
+        pure (group, ns, plan ns group (withLocalLevels env name steps))
       catch err => pure (own, recordNames own, .error err.toString)
     let details ← group.filterMapM fun event => do
       let value ← evidence ns event
       return if value == .null then none else some (Json.mkObj [
         ("event", toJson event.id), ("simpEvidence", value)])
+    let typeEvents := signature.filter (·.ctx.parentDecl? == some name)
     let header := [
       ("record", toJson "proof"), ("name", toJson name.toString), ("commandSpan", span command),
       ("type", encoded theoremInfo.type), ("universes", toJson (theoremInfo.levelParams.map Name.toString)),
       ("events", Json.arr (group.map (Event.record ns))), ("evidence", Json.arr details)
-    ]
+    ] ++ if typeEvents.isEmpty then [] else
+      [("signatureEvents", Json.arr (typeEvents.map (Event.record (recordNames typeEvents))))]
     let body := match prepared with
       | .error msg => [("error", toJson msg)]
       | .ok (root, steps) => [("root", toJson (ns.id root)), ("steps", Json.arr steps)]
@@ -1189,6 +1248,7 @@ def runGoal (decl : Name) (r : GoalRequest) (types : Array Syntax) (tac : Syntax
       Tactic.setGoals roots.toList
       Tactic.evalTactic tac[1]
     Term.synthesizeSyntheticMVarsNoPostponing
+    finishTacticLocals goals
     encodeStep decl base roots parents initial lifted suspended schedule r.schedule.isEmpty goals
 
 end LeanLink.TacticProof
