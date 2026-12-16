@@ -6,7 +6,7 @@ $backtrackSource = Import[FileNameJoin[{Wolfram`LeanLink`Private`$PacletRoot, "T
 
 $backtrackLean = LeanImportString[$backtrackSource, "LoadExtensions" -> False]
 
-$backtrackNames = {"generated", "supplied", "failedTry", "retryFirst", "failedRefl", "rollbackMixed"}
+$backtrackNames = {"generated", "supplied", "failedTry", "retryFirst", "failedRefl", "rollbackMixed", "solverChecks"}
 
 VerificationTest[
     $retries = LeanTacticReplay[$backtrackLean, All];
@@ -61,7 +61,7 @@ VerificationTest[
 ]
 
 VerificationTest[
-    With[{actions = Function[name, Lookup[$retries["Proofs"][name]["Steps"], "Source"]] /@ Drop[$backtrackNames, 2]},
+    With[{actions = Function[name, Lookup[$retries["Proofs"][name]["Steps"], "Source"]] /@ $backtrackNames[[3 ;; 6]]},
         MemberQ[actions[[1]], "exact h"]
         && MemberQ[actions[[2]], "exact ⟨p, q⟩"]
         && MemberQ[actions[[3]], "simp"]
@@ -72,6 +72,33 @@ VerificationTest[
     True
     ,
     TestID -> "Rolled-back-try-and-first-alternatives-cannot-own-an-assignment"
+]
+
+VerificationTest[
+    Block[{proof = $retries["Proofs"]["solverChecks"], ids, events},
+        ids = proof["Steps"][[2]]["Expansion"];
+        events = Select[proof["Trace"]["events"], MemberQ[ids, #["event"]]&];
+        Lookup[proof["Steps"], "Source"] === {"constructor", "check_pair", "exact True.intro"}
+        && DuplicateFreeQ[ids]
+        && Length[events] === Length[ids]
+        && Count[Lookup[events, "kind"], "Lean.Parser.Tactic.exact"] === 2
+        && AllTrue[events, #["original"] === False&]
+    ]
+    ,
+    True
+    ,
+    TestID -> "Private-solver-goals-retain-both-checks-and-leave-the-sibling-in-order"
+]
+
+VerificationTest[
+    Block[{trace = $retries["Proofs"]["solverChecks"]["Trace"], changed},
+        changed = Delete[trace, {Key["steps"], 2, Key["expansion"], 1}];
+        trace =!= changed && MatchQ[LeanTacticReplay[$backtrackLean, "solverChecks", "Trace" -> changed], Failure["TacticTraceMismatch", _]]
+    ]
+    ,
+    True
+    ,
+    TestID -> "Removing-an-internal-solver-check-invalidates-replay-with-the-theorem-intact"
 ]
 
 VerificationTest[

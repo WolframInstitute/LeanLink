@@ -186,26 +186,36 @@ def Event.isMacro (e : Event) : Bool :=
   (macroAttribute.getEntries e.ctx.env e.info.stx.getKind).any fun m =>
     m.declName == e.info.elaborator
 
-/-- An authored macro with only generated tactics inside is one source
-    action. Check its full open assignment at the macro boundary. Retain
-    every internal event in the trace and point to them from this step.
-    If the expansion includes a user tactic, a nested by-block or a rewrite
-    rule, keep the separate obligations. In particular a macro taking a
-    tactic argument must never swallow the proof supplied by its caller. -/
-private def macroSteps (entries : Array Event) : Array Event := Id.run do
+/-- Macros can generate a tactic tree. Solvers can also run tactics on
+    private goals, then reuse just some of their results. For example
+    linarith can check the same coefficient with norm_num several times.
+    There need not be a distinct occurrence in the proof for each check.
+    Preserve the events, but check the assignment to the user's goal at
+    the command boundary. For solvers require that the main goal closes,
+    its siblings stay in order and the subchecks work on private goals.
+    Always keep explicit nested tactics, by-blocks and rewrite rules. -/
+private def sourceSteps (entries : Array Event) : Array Event := Id.run do
   let mut owners : Std.HashMap Nat Nat := {}
   let mut children : Std.HashMap Nat (Array Nat) := {}
+  let mut inputs : Std.HashMap Nat (List MVarId) := {}
   let mut detailed : Std.HashSet Nat := {}
   for e in entries do
     if let some k := e.parent.bind (fun id => owners[id]?) then
-      if authored e.info.stx || rank e == 6 || e.isFrame then
+      let touchesInput := inputs[k]?.any fun goals =>
+        e.info.goalsBefore.any goals.contains || e.info.goalsAfter.any goals.contains
+      if authored e.info.stx || rank e == 6 || e.isFrame || touchesInput then
         detailed := detailed.insert k
       else
         owners := owners.insert e.id k
         children := children.insert k ((children[k]?.getD #[]).push e.id)
-    if rank e == 4 && authored e.info.stx && e.isMacro &&
+    if rank e == 4 && authored e.info.stx &&
         e.info.goalsBefore.any (fun g => !assigned e.info.mctxBefore g && assigned e.info.mctxAfter g) then
-      owners := owners.insert e.id e.id
+      if e.isMacro then
+        owners := owners.insert e.id e.id
+      else if let g :: rest := e.info.goalsBefore then
+        if e.info.goalsAfter == rest && assigned e.info.mctxAfter g then
+          owners := owners.insert e.id e.id
+          inputs := inputs.insert e.id e.info.goalsBefore
   let mut selected := #[]
   for e in entries do
     let some owner := owners[e.id]? |
@@ -221,7 +231,7 @@ private abbrev Steps := Std.HashMap MVarId Event
 
 private def stepIndex (entries : Array Event) : Steps := Id.run do
   let mut result : Steps := {}
-  for e in macroSteps entries do
+  for e in sourceSteps entries do
     for g in e.info.goalsBefore do
       if !assigned e.info.mctxBefore g && assigned e.info.mctxAfter g then
         if result[g]?.all (fun old => rank old < rank e) then
