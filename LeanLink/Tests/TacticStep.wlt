@@ -123,7 +123,7 @@ If[ MemberQ[$stepNat["Properties"], "CoreGoals"],
         Block[{proof = TypeTheoryTactic["Constructor"][$stepIntroduced], reordered, solved},
             reordered = LeanTactic["rotate_left"][proof];
             solved = LeanTactic[{"exact hp", "assumption"}][reordered];
-            Lookup[proof["CoreGoals"], "Id"] === {None, None} && solved["CoreGoals"] === {} && MemberQ[solved["Tactics"], TypeTheoryTactic["Focus", 2]]
+            Lookup[proof["CoreGoals"], "Id"] === {None, None} && solved["CoreGoals"] === {} && MemberQ[solved["Tactics"], TypeTheoryTactic["Focus", 2, ___]]
         ]
         ,
         True

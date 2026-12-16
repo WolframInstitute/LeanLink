@@ -88,6 +88,86 @@ If[ MemberQ[$controlGoal["Properties"], "CoreGoals"],
     ]
 ]
 
+VerificationTest[
+    With[{ids = {"left", "mid", "right", "last"}},
+        Wolfram`LeanLink`Private`stepFocusOrder[ids, RotateRight[ids]] === {"last"} && Wolfram`LeanLink`Private`stepFocusOrder[ids, ids] === {} && AllTrue[
+            Permutations[ids]
+            ,
+            Function[permutation,
+                With[{moves = Wolfram`LeanLink`Private`stepFocusOrder[ids, permutation]},
+                    DuplicateFreeQ[moves] && Fold[Prepend[DeleteCases[#1, #2], #2]&, ids, moves] === permutation
+                ]
+            ]
+        ]
+    ]
+    ,
+    True
+    ,
+    TestID -> "All-four-goal-permutations-keep-the-longest-untouched-suffix"
+]
+
+If[ MatchQ[TypeTheoryTactic["Focus", 1, "Origin" -> "probe"][$controlGoal], TypeTheoryProof[_Association]],
+    VerificationTest[
+        Block[{start, initial, actions, trace, proof, commands, env, source},
+            start = TypeTheoryProof[ForAll[{Typed[p, TypeUniverse[0]], Typed[q, TypeUniverse[0]]}, Implies[p, Implies[q, And[p, q]]]], TypeTheoryEnvironment["Prelude"]];
+            initial = TypeTheoryTactic["Constructor"][TypeTheoryTactic["Introduce", p, q, hp, hq][start]];
+            commands = {"skip", "guard_hyp hp : p", "rotate_left", "assumption", "assumption"};
+            proof = FoldList[Function[{st, cmd}, LeanTactic[cmd][st]], initial, commands];
+            trace = LeanTacticTrace[Last[proof]];
+            actions = trace["ActionNames"];
+            env = TypeTheoryEnvironment[Last[proof]["Environment"], {TypeTheoryTheorem[Permuted, Last[proof]]}];
+            source = TypeTheoryToLean[env, Permuted, "ProofStyle" -> "Tactics"];
+            Lookup[initial["CoreGoals"], "Id"] === {None, None}
+            && FailureQ[LeanTactic["guard_hyp hp : q"][initial]]
+            && SameQ @@ (#["CoreGoals"]& /@ Take[proof, 3])
+            && proof[[4]]["CoreGoals"] === Reverse[initial["CoreGoals"]]
+            && Last[proof]["CoreGoals"] === {}
+            && actions === {"Introduce", "Constructor", "Focus", "Focus", "Focus", "Refine", "Refine"}
+            && Lookup[trace["Commands"], "Source"] === commands
+            && Length[trace["Steps"]] === 2
+            && LeanTacticTrace[env, Permuted] === trace
+            && StringQ[source]
+            && StringContainsQ[source, StringRiffle[commands, "\n  "]]
+        ]
+        ,
+        True
+        ,
+        TestID -> "Unlabelled-controls-retain-their-command-without-inventing-an-assignment"
+    ];
+    VerificationTest[
+        Block[{start, proof, actions, commands, altered, trace, kept, env, file, reopened},
+            start = TypeTheoryProof[Exists[{Typed[x, NonNegativeIntegers]}, x == 2], TypeTheoryEnvironment["Prelude"]];
+            commands = {"apply Exists.intro", "skip", "rotate_left", "guard_target =ₛ Nat", "exact 2", "rfl"};
+            proof = LeanTactic[commands][start];
+            actions = proof["Tactics"];
+            trace = LeanTacticTrace[proof];
+            altered = ReplacePart[actions, 3 -> Replace[actions[[3]], TypeTheoryTactic["Focus", _String, opt_] :> TypeTheoryTactic["Focus", "other", opt]]];
+            env = TypeTheoryEnvironment[proof["Environment"], {TypeTheoryTheorem["WitnessProof", proof]}];
+            file = FileNameJoin[{$TemporaryDirectory, CreateUUID[] <> ".tte"}];
+            kept = WithCleanup[
+                Export[file, env];
+                reopened = TypeTheoryEnvironment[File[file], "Check" -> True];
+                TrueQ[Information[reopened, "Provenance"]["Checked"]] && reopened["WitnessProof"]["Tactics"] === actions && LeanTacticTrace[reopened, "WitnessProof"] === trace
+                ,
+                If[FileExistsQ[file], DeleteFile[file]]
+            ];
+            kept
+            && proof["CoreGoals"] === {}
+            && TypeTheoryAxiomClosure[proof] === <||>
+            && trace["ActionNames"] === {"Refine", "Focus", "Focus", "Focus", "Refine", "Refine"}
+            && Length[trace["Steps"]] === 3
+            && Lookup[trace["Commands"], "Source"] === commands
+            && With[{bad = altered},
+                MatchQ[Wolfram`LeanLink`Private`proofTraceData[HoldComplete[bad]], Failure["TacticMetadata", _]]
+            ]
+        ]
+        ,
+        True
+        ,
+        TestID -> "Control-commands-with-dependent-goals-survive-checked-read-and-refuse-swapped-selectors"
+    ]
+]
+
 LeanFreeEnvironment[$controlLean]
 
 Clear[$controlGoal, $controlLean, $controlSource]

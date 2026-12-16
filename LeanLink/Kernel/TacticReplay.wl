@@ -1065,10 +1065,19 @@ replayRefinements[initial_, trace_, source_] := Block[{
 (* The TypeTheory reader never asks Lean to execute a recorded command.
    An Origin is an optional string. Only the JSON records written by the
    bridge contribute source information. Keep tactic arguments held. *)
-recordedOrigin[HoldComplete[TypeTheoryTactic["Refine", _, _, "Origin" -> text_String]]] := Block[{item},
+recordedOrigin[HoldComplete[TypeTheoryTactic["Refine", _, _, "Origin" -> text_String]]] := decodedOrigin[text, "Refine"]
+
+recordedOrigin[HoldComplete[TypeTheoryTactic["Focus", selector : (_Integer | _String), "Origin" -> text_String]]] := decodedOrigin[text, "Focus", selector]
+
+decodedOrigin[text_String, name_String, selector_ : None] := Block[{item},
     If[! StringStartsQ[text, "{"], Return[None, Block]];
     item = Quiet[ImportString[text, "RawJSON"]];
-    If[AssociationQ[item], item /. Null -> None, None]
+    If[! AssociationQ[item], Return[None, Block]];
+    If[(name === "Focus") =!= (item["Kind"] === "LeanFocus"), Return[None, Block]];
+    If[name === "Focus" && (item["Selector"] =!= selector || (IntegerQ[selector] && item["Position"] =!= selector)),
+        bridgeFailure["TacticMetadata", "The recorded Lean command selects a different goal.", {}]
+    ];
+    item /. Null -> None
 ]
 
 recordedOrigin[_] := None
@@ -1142,7 +1151,7 @@ proofTraceData[held_, saved_ : None] := catchBridgeFailure @ Block[{names, origi
         Return[Join[common, record], Block]
     ];
     If[AssociationQ[saved], bridgeFailure["TacticMetadata", "The theorem annotation is missing its initial refinement.", {}]];
-    indices = Flatten[Position[origins, KeyValuePattern["Kind" -> "LeanTactic"], {1}]];
+    indices = Flatten[Position[origins, KeyValuePattern["Kind" -> ("LeanTactic" | "LeanFocus")], {1}]];
     interactive = origins[[indices]];
     If[interactive === {}, Return[common, Block]];
     If[ ! AllTrue[
@@ -1153,15 +1162,17 @@ proofTraceData[held_, saved_ : None] := catchBridgeFailure @ Block[{names, origi
             && IntegerQ[row["Group"]]
             && IntegerQ[row["TacticIndex"]]
             && 1 <= row["Group"] <= row["TacticIndex"]
-            && MatchQ[row["Children"], {___String}]
-            && AssociationQ[row["Scopes"]]
-            && Sort[Keys[row["Scopes"]]] === Sort[row["Children"]]
-            && AllTrue[Values[row["Scopes"]], MatchQ[#, {(True | False)...}]&]
+            && Switch[row["Kind"],
+                    "LeanFocus", IntegerQ[row["Position"]] && row["Position"] > 0,
+                    "LeanTactic",
+                        MatchQ[row["Children"], {___String}] && AssociationQ[row["Scopes"]] && Sort[Keys[row["Scopes"]]] === Sort[row["Children"]] &&
+                            AllTrue[Values[row["Scopes"]], MatchQ[#, {(True | False)...}]&]
+                ]
         ]
     ] || Lookup[interactive, "TacticIndex"] =!= indices || ! OrderedQ[Lookup[interactive, "Group"]],
         bridgeFailure["TacticMetadata", "The recorded command groups disagree with the tactic order.", {}]
     ];
-    Join[common, <|"Method" -> "Interactive", "Steps" -> interactive, "Commands" -> interactiveCommands[interactive]|>]
+    Join[common, <|"Method" -> "Interactive", "Steps" -> Select[interactive, #["Kind"] === "LeanTactic"&], "Commands" -> interactiveCommands[interactive]|>]
 ]
 
 recordedProofTrace[proof_TypeTheoryProof] := With[{actions = proof["Tactics"]},

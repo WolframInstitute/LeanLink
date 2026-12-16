@@ -59,12 +59,59 @@ extendStepProof[proof_, seed_] := Block[{data = tacticProofData[proof], initial,
 
 selectedFirst[list_, k_] := Prepend[Delete[list, k], list[[k]]]
 
+(* Moving a goal to the front leaves the relative order of every
+   untouched goal intact. Keep the longest such suffix of the requested
+   order, then bring only the remaining goals to the front. *)
+stepFocusOrder[order_, target_] := With[{positions = Lookup[AssociationThread[order, Range[Length[order]]], target]},
+    Reverse[Take[target, Max[0, Flatten[Position[Differences[positions], _?Negative, {1}]]]]]
+]
+
+(* A shim can supply an identity refinement for a command that leaves
+   its first goal unassigned. Recognize it only when the child is the
+   very same goal, the term is its hole, and the complete telescopes
+   agree up to a permutation. Never drop a real assignment. *)
+identityStepQ[response_] := Block[{steps = response["steps"], head, row, goal},
+    If[Length[steps] =!= 1 || Length[First[steps]["goals"]] =!= 1, Return[False, Block]];
+    row = First[steps];
+    goal = First[row["goals"]];
+    head = row["id"];
+    head === goal["id"]
+    && head === First[response["before"]]["id"]
+    && Length[goal["locals"]] === goal["inherited"]
+    && SortBy[response["before"], #["id"]&] === SortBy[response["final"], #["id"]&]
+    && replayCore[row["assignment"], <|head -> 1|>] === Construct[coreHead["metavariable"], 1]
+]
+
+(* Goal selectors, skip and successful guards can leave all assignments
+   untouched. TypeTheory can record their source on the Focus action.
+   An older Focus accepts just the selector. In that case preserve its
+   previous action list, including the empty list for an unchanged goal. *)
+focusWithOrigin[state_, selector_, position_, text_String, group_Integer] := Block[{action, result},
+    action = With[{origin = refineOrigin[<|
+        "Kind" -> "LeanFocus", "Source" -> text, "Position" -> position, "Selector" -> selector,
+        "TacticIndex" -> Length[state["Tactics"]] + 1, "Group" -> group
+    |>]},
+        TypeTheoryTactic["Focus", selector, "Origin" -> origin]
+    ];
+    result = action[state];
+    If[ MatchQ[result, Failure["UnknownTactic", _]],
+        Return[If[position === 1, state, replayAction[state, TypeTheoryTactic["Focus", selector], position]], Block]
+    ];
+    If[! MatchQ[result, TypeTheoryProof[_Association]],
+        bridgeFailure["TacticGoalOrder", "TypeTheory could not select goal `1`.", {position}]
+    ];
+    result
+]
+
 selectStepGoal[state_, 1] := state
 
-selectStepGoal[state_, k_Integer] := Block[{before = state["CoreGoals"], id, action, result, permutation, renamed},
+selectStepGoal[state_, k_Integer, recorded_ : None] := Block[{before = state["CoreGoals"], id, selector, result, permutation, renamed},
     id = before[[k]]["Id"];
-    action = If[StringQ[id], focusTactic[id], TypeTheoryTactic["Focus", k]];
-    result = replayAction[state, action, k];
+    selector = If[StringQ[id] && k =!= 1, id, k];
+    result = If[ recorded === None,
+        With[{target = selector}, replayAction[state, TypeTheoryTactic["Focus", target], k]],
+        focusWithOrigin[state, selector, k, First[recorded], Last[recorded]]
+    ];
     permutation = selectedFirst[Range[Length[before]], k];
     renamed = before[[permutation]] /. MapIndexed[Function[{old, position}, Construct[coreHead["metavariable"], old] -> Construct[coreHead["metavariable"], First[position]]], permutation];
     If[result["CoreGoals"] =!= renamed, bridgeFailure["TacticGoalOrder", "Selecting goal `1` did not preserve the other open goals.", {k}]];
@@ -185,6 +232,7 @@ checkLeanStep[proof_, goals_, text_, handle_, request_, plan_, response_] := Blo
     previous,
     ordinal,
     step,
+    steps,
     group,
     clear = <||>,
     surplus,
@@ -218,6 +266,11 @@ checkLeanStep[proof_, goals_, text_, handle_, request_, plan_, response_] := Blo
             ]
         ];
         group = Length[state["Tactics"]] + 1;
+        steps = If[
+            identityStepQ[response] && MatchQ[TypeTheoryTactic["Focus", 1, "Origin" -> ""][state], TypeTheoryProof[_Association]],
+            {},
+            response["steps"]
+        ];
         Do[
             i = FirstPosition[order, step["id"]];
             If[! MatchQ[i, {_Integer}], bridgeFailure["TacticGoalID", "Lean assigned a missing goal.", {}]];
@@ -262,7 +315,7 @@ checkLeanStep[proof_, goals_, text_, handle_, request_, plan_, response_] := Blo
                 {Take[after, Length[ids]], expected, entries, raw}
             ]
             ,
-            {step, response["steps"]}
+            {step, steps}
         ];
         If[Sort[order] =!= Sort[targetOrder], bridgeFailure["TacticGoalCount", "Some of Lean's pending goals were not accounted for.", {}]];
         Do[
@@ -277,12 +330,16 @@ checkLeanStep[proof_, goals_, text_, handle_, request_, plan_, response_] := Blo
         If[ order =!= targetOrder,
             Do[
                 ordinal = First[FirstPosition[order, id]];
-                state = selectStepGoal[state, ordinal];
+                If[ordinal === 1, Continue[]];
+                state = If[steps === {}, selectStepGoal[state, ordinal, {text, group}], selectStepGoal[state, ordinal]];
                 order = selectedFirst[order, ordinal]
                 ,
-                {id, Reverse[targetOrder]}
+                {id, stepFocusOrder[order, targetOrder]}
             ]
+            ,
+            If[steps === {}, state = selectStepGoal[state, 1, {text, group}]]
         ];
+        If[order =!= targetOrder, bridgeFailure["TacticGoalOrder", "The selected goals do not match Lean's final order.", {}]];
         verifyStepGoals[seed, state, state["CoreGoals"], response["final"], targetOrder, suspended];
         state
     ]
@@ -606,7 +663,7 @@ stepSourceKey[action_, type_, levels_, handle_] := Hash[{action, type, levels, h
 rememberStep[result_, text_, context_, n_] := Block[{data = tacticProofData[result], key, issued, offset},
     issued = Drop[result["Tactics"], n];
     offset = FirstPosition[issued, TypeTheoryTactic["Refine", __], None, {1}];
-    If[offset === None && issued =!= {} && AllTrue[issued, MatchQ[#, TypeTheoryTactic["Focus", _]]&], offset = {1}];
+    If[offset === None && issued =!= {} && AllTrue[issued, MatchQ[#, TypeTheoryTactic["Focus", __]]&], offset = {1}];
     If[ StringLength[text] <= 2^15 && MatchQ[offset, {_Integer}],
         key = stepSourceKey[issued[[First[offset]]], data["Statement"], data["UniverseParameters"], stepContextKey[context]];
         KeyDropFrom[$issuedSteps, key];
