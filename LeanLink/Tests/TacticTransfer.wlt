@@ -239,6 +239,39 @@ If[ MemberQ[$transferQuestion["Properties"], "CoreGoals"],
         True
         ,
         TestID -> "Recheck-branches-dependent-witnesses-universes-guards-and-native-assumptions"
+    ];
+    VerificationTest[
+        AllTrue[
+            {"native_decide", "decide +native"}
+            ,
+            Function[cmd,
+                Block[{state, proof, env, source, recovered, checked},
+                    state = LeanTactic[cmd][LeanState[$transferLean, "Live.arithmetic"]];
+                    proof = LeanToTypeTheory[state];
+                    If[! MatchQ[proof, TypeTheoryProof[_Association]] || proof["CoreGoals"] =!= {}, Return[False, Block]];
+                    env = TypeTheoryEnvironment[proof["Environment"], {TypeTheoryTheorem["Computed", proof]}];
+                    source = TypeTheoryToLean[env, "Computed", "ProofStyle" -> "Tactics", "LeanEnvironment" -> $transferLean];
+                    recovered = Block[{Wolfram`LeanLink`Private`$issuedSteps = <||>},
+                        TypeTheoryToLean[env, "Computed", "ProofStyle" -> "Tactics", "LeanEnvironment" -> $transferLean]
+                    ];
+                    If[! AllTrue[{source, recovered}, StringQ[#] && StringFreeQ[#, "LeanLinkState." | "axiom " | "sorry"]&], Return[False, Block]];
+                    checked = LeanImportString["import Lean\n" <> recovered];
+                    If[! MatchQ[checked, _LeanEnvironment], Return[False, Block]];
+                    WithCleanup[
+                        StringContainsQ[source, cmd]
+                        && StringContainsQ[recovered, "TypeTheory step"]
+                        && MatchQ[checked["TypeTheory.Computed"]["Axioms"], {s_String} /; StringStartsQ[s, "TypeTheory.Computed._native."]]
+                        && MatchQ[checked["TypeTheory.Computed"]["KernelCheck"], _Success]
+                        ,
+                        LeanFreeEnvironment[checked]
+                    ]
+                ]
+            ]
+        ]
+        ,
+        True
+        ,
+        TestID -> "Recompute-a-native-step-after-transfer-with-and-without-live-command-history"
     ]
     ,
     VerificationTest[MatchQ[LeanToTypeTheory[$transferOpen], Failure["RefineUnavailable", _]], True, TestID -> "Open-assignments-require-Refine"]

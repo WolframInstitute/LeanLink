@@ -100,7 +100,7 @@ assignmentOrder[assignments_, root_] := Block[{pending = {root}, active = <||>, 
    the original elaboration and is absent on a fresh import. Recompute the
    decision on the checked proposition. No archived Origin string supplies
    syntax, and the fresh assumptions must match the old ones by type. *)
-$stepDecisionName = RegularExpression["LeanLinkStep\\.request[0-9]+\\._native\\.(native_decide|decide)\\.ax_[0-9_]+"]
+$stepDecisionName = RegularExpression["(LeanLinkStep\\.request|LeanLinkState\\.step)[0-9]+\\._native\\.(native_decide|decide|bv_decide)\\.ax_[0-9_]+"]
 
 applicationText[HoldComplete["of_decide_eq_true"], {proposition_, _, HoldComplete[assumption_String]}, scope_Association] /; TrueQ[$renderStepDecisions] && StringMatchQ[assumption, $stepDecisionName] := "(show " <> heldLeanText[proposition, scope] <> " from by " <> If[StringContainsQ[assumption, ".native_decide."], "native_decide", "decide +native"] <> ")"
 
@@ -116,15 +116,22 @@ sameDecisionTypesQ[expected_, actual_] := Block[{remaining = actual, i},
     remaining === {}
 ]
 
-checkStepDecisions[compiled_, key_, axioms_, needed_] := Block[{original, actual, types, fresh, $goalAliases},
-    If[! KeyExistsQ[$exportProofStates, key], Return[Null, Block]];
-    original = DeleteDuplicates[Cases[
-        First[$exportProofStates[key]]["Assignments"],
-        WolframInstitute`TypeTheory`PackageScope`constantReference[held : HoldComplete[n_String], _] /; StringMatchQ[n, $stepDecisionName] :> held,
-        Infinity
-    ]];
-    If[original === {}, Return[Null, Block]];
-    actual = Select[axioms, StringStartsQ[#, leanName[key] <> "._native." ~~ ("native_decide." | "decide.")]&];
+(* The TypeTheory closure includes registrations for primitive operations.
+   All other assumptions must come from the original proof. Generated
+   decision axioms have fresh names on each elaboration, so compare those
+   by type. This includes assumptions reached through an earlier theorem. *)
+checkStepDecisions[compiled_, key_, axioms_, needed_] := Block[{term, closure, names, original, allowed, actual, types, fresh, $goalAliases},
+    term = Construct[TypeTheoryTerm, First[key], $environment];
+    closure = TypeTheoryAxiomClosure[term];
+    If[! AssociationQ[closure] || Information[term, "Holes"] =!= <||>, bridgeFailure["LeanTacticExportCheck", "Cannot establish the assumptions of `1`.", {First[key]}]];
+    names = HoldComplete /@ Keys[Select[closure, # =!= "Registration"&]];
+    original = Select[names, MatchQ[#, HoldComplete[n_String] /; StringMatchQ[n, $stepDecisionName]]&];
+    allowed = leanName /@ Complement[names, original];
+    actual = Complement[axioms, allowed];
+    If[actual === {} && original === {}, Return[Null, Block]];
+    If[ original === {} || ! AllTrue[actual, StringContainsQ[#, "._native." ~~ ("native_decide." | "decide." | "bv_decide.")]&],
+        bridgeFailure["LeanTacticExportCheck", "The Lean proof of `1` introduced additional assumptions `2`.", {First[key], actual}]
+    ];
     $goalAliases = goalExportNames[needed, TypeTheoryEnvironment["Prelude"]];
     types = Function[name, WolframInstitute`TypeTheory`PackageScope`constantRecord[$environment, name]["Type"]] /@ original;
     fresh = withImportState[extractHandle[compiled], fieldTerm[#, "Type"]& /@ actual];

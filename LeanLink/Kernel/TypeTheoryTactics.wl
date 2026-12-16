@@ -499,7 +499,19 @@ supportedExportTacticQ[tactic_] := MatchQ[
 
 renderLeanTactics[states_List, script_List] := renderBlock[states, script, 1, Length[script], <||>, "  "]
 
-verifyTacticExport[source_String, environment_, theorems_List, needed_List] := Block[{checked, term, modules = <||>, module},
+(* The displayed statement uses notation and inferred instances so the
+   user's tactics have the same surface goal. Ask Lean to specialize the
+   resulting theorem at its original universe parameters and check that
+   against a second rendering from the core type with explicit arguments.
+   Keep these checks local to the verifier. *)
+tacticTypeCheck[TypeTheoryTheorem[name_, _, _, options___]] := Block[{$universeNames = universeNames[HoldComplete[options]], $assignmentSyntax = True, $rawTacticImport = True, type, header},
+    type = WolframInstitute`TypeTheory`PackageScope`constantRecord[$environment, HoldComplete[name]]["Type"];
+    header = If[Length[$universeNames] === 0, "", "universe " <> StringRiffle[Values[$universeNames], " "] <> "\n"];
+    "\n\nsection\n" <> header <> "example : " <> stepTelescopeText[$environment, type] <> " := @" <> leanName[HoldComplete[name]] <> universeSuffix[] <> "\nend\n"
+]
+
+verifyTacticExport[text_String, environment_, theorems_List, needed_List] := Block[{checked, term, modules = <||>, module, source},
+    source = text <> StringJoin[tacticTypeCheck[$declarationIndex[#]]& /@ theorems];
     checked = If[ TrueQ[$assignmentSyntax],
         If[environment === None, LeanImportString[source], LeanImportString[environment, source]],
         Quiet[If[environment === None, LeanImportString[source], LeanImportString[environment, source]], LeanImport::err]
