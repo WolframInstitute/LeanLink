@@ -10,6 +10,45 @@ $stepSwap = TypeTheoryProof[ForAll[{Typed[p, TypeUniverse[0]], Typed[q, TypeUniv
 
 If[ MemberQ[$stepNat["Properties"], "CoreGoals"],
     VerificationTest[
+        Block[{lean = LeanImportString["import Init\ndef rawSeed : True := True.intro\n"], seed, open, closed, env, source},
+            WithCleanup[
+                seed = LeanToTypeTheory[lean, "True"];
+                open = TypeTheoryProof["True", seed];
+                Internal`InheritedBlock[
+                    {Wolfram`LeanLink`Private`typeTheoryLibraryNames}
+                    ,
+                    Wolfram`LeanLink`Private`typeTheoryLibraryNames[] := Throw[False, "AllLibraries"];
+                    Catch[
+                        closed = LeanTactic["exact True.intro"][open, "LeanEnvironment" -> lean];
+                        If[! MatchQ[closed, TypeTheoryProof[_Association]], Throw[False, "AllLibraries"]];
+                        env = TypeTheoryEnvironment[closed["Environment"], {TypeTheoryTheorem["RawGoal", closed]}];
+                        source = TypeTheoryToLean[env, "RawGoal", "ProofStyle" -> "Tactics", "LeanEnvironment" -> lean];
+                        closed["CoreGoals"] === {} && StringQ[source] && StringContainsQ[source, "exact True.intro"]
+                        ,
+                        "AllLibraries"
+                    ]
+                ]
+                ,
+                LeanFreeEnvironment[lean]
+            ]
+        ]
+        ,
+        True
+        ,
+        TestID -> "Interactive-export-on-imported-constants-does-not-build-unrelated-TypeTheory-libraries"
+    ];
+    VerificationTest[
+        Block[{seed, goal},
+            seed = TypeTheoryEnvironment[TypeTheoryEnvironment[], {TypeTheoryAxiom["True", TypeUniverse[0]], TypeTheoryAxiom["True.intro", "True"]}];
+            goal = TypeTheoryProof["True", seed];
+            MatchQ[LeanTactic["exact True.intro"][goal], Failure["TacticDependencyMismatch", _]]
+        ]
+        ,
+        True
+        ,
+        TestID -> "Axioms-with-the-names-of-Lean-inductives-cannot-supply-step-dependencies"
+    ];
+    VerificationTest[
         $stepOpen = LeanTactic["intro n"][$stepNat];
         $stepProof = LeanTactic["simp"][$stepOpen];
         $stepEnv = TypeTheoryEnvironment[$stepProof["Environment"], {TypeTheoryTheorem[InteractiveNat, $stepProof]}];

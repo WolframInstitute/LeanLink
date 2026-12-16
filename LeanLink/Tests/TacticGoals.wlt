@@ -71,6 +71,27 @@ VerificationTest[
 ]
 
 VerificationTest[
+    Block[{lean = LeanImportString["def rawNumber : Nat := 0\n"], seed, goal, result},
+        WithCleanup[
+            seed = LeanToTypeTheory[lean, {"Nat", "True"}];
+            goal = TypeTheoryProof[ForAll[{Typed[n, "Nat"]}, "True"], seed];
+            result = LeanTacticReplay[goal, "by intro n; exact True.intro"];
+            AssociationQ[result]
+            && result["Proof"]["Goals"] === {}
+            && result["Axioms"] === {}
+            && Information[result["Environment"], "NaturalNumbers"] === Information[seed, "NaturalNumbers"]
+            && TypeTheoryToLean[result["Environment"], result["Name"], "ProofStyle" -> "Tactics"] === result["LeanSource"]
+            ,
+            LeanFreeEnvironment[lean]
+        ]
+    ]
+    ,
+    True
+    ,
+    TestID -> "Lean-goal-over-an-import-keeps-the-imported-natural-number-registration"
+]
+
+VerificationTest[
     With[{started = TypeTheoryTactic["Introduce", n][$freshGoal]},
         MatchQ[LeanTacticReplay[started, "by simp"], Failure["FreshTacticGoal", _]]
         && MatchQ[LeanTacticReplay[$freshGoal, "simp"], Failure["LeanByExpected", _]]

@@ -1617,12 +1617,26 @@ $typeTheoryLibraryNames = <||>
    once in a session *)
 
 (* A goal over the prelude and user symbols needs no other library.
-   An installation without saved environments would otherwise have to
-   build every TypeTheory library just to classify the string names. *)
-typeTheoryLibraryNames[env_, prelude_] := Block[{strings = Select[Keys[env], StringQ], known = Select[Keys[prelude], StringQ]},
+   The same holds for a tactic applied to a Lean import rooted at the
+   empty store. Its strings name Lean constants. The goal printer adds
+   LeanLinkGoalProbe and the exporter identifies the local theorem by
+   its recorded script. Preserve the library lookup for mixed stores. *)
+typeTheoryLibraryNames[env_, prelude_] := Block[{keys = Keys[env], strings, known = Select[Keys[prelude], StringQ]},
+    strings = Select[keys, StringQ];
     If[SubsetQ[known, strings], Return[AssociationMap[True&, strings], Block]];
     With[{library = If[StringQ[First[env]["LibraryName"]], First[env], First[env]["Library"]]},
-        If[MatchQ[library, _Symbol] && StringQ[library["LibraryName"]], AssociationMap[True&, Select[Keys[TypeTheoryEnvironment[library]], StringQ]], typeTheoryLibraryNames[]]
+        Which[
+            MatchQ[library, _Symbol] && StringQ[library["LibraryName"]],
+                AssociationMap[True&, Select[Keys[TypeTheoryEnvironment[library]], StringQ]]
+            ,
+            library === None
+                && (TrueQ[$renderGoal] || $exportProofStyle === "Tactics")
+                && AllTrue[keys, MatchQ[#, _String | InductiveRecursor[_String] | InductiveRecursor[_String, _Integer] | LeanLinkGoalProbe]&],
+                AssociationMap[True&, Intersection[known, strings]]
+            ,
+            True,
+                typeTheoryLibraryNames[]
+        ]
     ]
 ]
 

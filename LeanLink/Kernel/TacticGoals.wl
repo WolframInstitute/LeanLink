@@ -73,7 +73,10 @@ goalDependencySeed[env_, cone_, name_] := Block[{shared, shadow, known, $goalNat
     known = Keys[$goalAliases];
     shared = Select[Complement[cone, known], KeyExistsQ[env, constantName[#]]&];
     If[ shared =!= {},
-        shadow = checkedReplayDependencies[TypeTheoryEnvironment["Prelude"], bridgeCone[shared], {name}];
+        (* The comparison must start with the same natural number type.
+           A direct Lean import registers "Nat" in the empty environment.
+           Only a goal using the prelude aliases starts with its Nat. *)
+        shadow = checkedReplayDependencies[If[KeyExistsQ[$goalAliases, "Nat"], TypeTheoryEnvironment["Prelude"], TypeTheoryEnvironment[]], bridgeCone[shared], {name}];
         checkReplayContext[env, shadow]
     ];
     checkedReplayDependencies[env, cone, {name}]
