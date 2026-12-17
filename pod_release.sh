@@ -36,7 +36,8 @@
 #     sh pod_release.sh inside <step>          what the container runs, with W15_SH=1
 #
 # LEANLINK_POD (wl-build34), LEANLINK_SLOTS (the pod's credentialed slot), LEANLINK_POD_DIR (LeanLink-release) and
-# KERNEL_PODS (~/src/wolfram/kernel-pods) change where it runs; LEANLINK_IMAGE runs it in another w15 image (W15_IMAGE).
+# KERNEL_PODS (~/src/wolfram/kernel-pods) change where it runs; LEANLINK_IMAGE runs it in another w15 image (W15_IMAGE),
+# and LEANLINK_NICE at that niceness.
 set -u
 pod=${LEANLINK_POD:-wl-build34}
 case "$pod" in
@@ -114,6 +115,8 @@ step_submit() { export WOLFRAM_ID=nikm@wolfram.com; cd /work/tree && wolframscri
 
 inside() {
 	inside_env
+	# LEANLINK_NICE: the step and everything it starts run at that niceness, on a slot shared with lanes
+	if [ -n "${LEANLINK_NICE:-}" ]; then renice -n "$LEANLINK_NICE" -p $$ > /dev/null || return 1; fi
 	log=/work/logs/$1-$(date -u +%Y%m%dT%H%M%SZ).log
 	echo "== $1 at $(date -u +%H:%M:%SZ), tree $(cat /work/tree/.commit 2> /dev/null), log logs/$(basename "$log")"
 	case "$1" in
@@ -137,7 +140,7 @@ group_file=/tmp/pod_release-LeanLink-$pod.pgid
 
 # A step in the container on held slots of the pod: <step> <slots> <timeout> [env file]
 on_pod() {
-	command="cd ~/$dir && ${LEANLINK_IMAGE:+W15_IMAGE=$LEANLINK_IMAGE }W15_SH=1 W15_MEM=13g W15_TIMEOUT=$3 W15_NETWORK=bridge ~/bin/w15 tree/pod_release.sh inside $1"
+	command="cd ~/$dir && ${LEANLINK_IMAGE:+W15_IMAGE=$LEANLINK_IMAGE }${LEANLINK_NICE:+W15_ENV=LEANLINK_NICE=$LEANLINK_NICE }W15_SH=1 W15_MEM=13g W15_TIMEOUT=$3 W15_NETWORK=bridge ~/bin/w15 tree/pod_release.sh inside $1"
 	if [ -f "$group_file" ] && kill -0 -- "-$(cat "$group_file")" 2> /dev/null; then
 		echo "pod_release: a run is queued or running (process group $(cat "$group_file")); sh pod_release.sh stop ends it"
 		exit 2
