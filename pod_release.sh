@@ -36,7 +36,7 @@
 #     sh pod_release.sh inside <step>          what the container runs, with W15_SH=1
 #
 # LEANLINK_POD (wl-build34), LEANLINK_SLOTS (the pod's credentialed slot), LEANLINK_POD_DIR (LeanLink-release) and
-# KERNEL_PODS (~/src/wolfram/kernel-pods) change where it runs.
+# KERNEL_PODS (~/src/wolfram/kernel-pods) change where it runs; LEANLINK_IMAGE runs it in another w15 image (W15_IMAGE).
 set -u
 pod=${LEANLINK_POD:-wl-build34}
 case "$pod" in
@@ -95,6 +95,8 @@ Print["LeanLink: ", PacletObject["Wolfram/LeanLink"]["Version"], " from ", Pacle
 Print["toolchain: ", Short[InstallLeanToolchain[], 3]];
 Print["Mathlib: ", Short[InstallMathlib[], 3]];
 Print["Mathlib status: ", MathlibInstallation[]["Status"], " in ", MathlibInstallation[]["Directory"]];
+Print["Mathlib revision: ", Lookup[SelectFirst[Import[FileNameJoin[{MathlibInstallation[]["Directory"], "lake-manifest.json"}], "RawJSON"]["packages"], #["name"] === "mathlib" &, <||>], "rev"]];
+Print["import: ", With[{env = LeanImport["Mathlib.Data.Nat.Choose.Basic", "ProjectDir" -> MathlibInstallation[]["Directory"]]}, {Head[env], If[Head[env] === LeanEnvironment, {Length[First[env]], KeyExistsQ[First[env], "Nat.choose"]}, env]}]];
 EOF
 	wolframscript -file /tmp/setup.wl
 }
@@ -135,7 +137,7 @@ group_file=/tmp/pod_release-LeanLink-$pod.pgid
 
 # A step in the container on held slots of the pod: <step> <slots> <timeout> [env file]
 on_pod() {
-	command="cd ~/$dir && W15_SH=1 W15_MEM=13g W15_TIMEOUT=$3 W15_NETWORK=bridge ~/bin/w15 tree/pod_release.sh inside $1"
+	command="cd ~/$dir && ${LEANLINK_IMAGE:+W15_IMAGE=$LEANLINK_IMAGE }W15_SH=1 W15_MEM=13g W15_TIMEOUT=$3 W15_NETWORK=bridge ~/bin/w15 tree/pod_release.sh inside $1"
 	if [ -f "$group_file" ] && kill -0 -- "-$(cat "$group_file")" 2> /dev/null; then
 		echo "pod_release: a run is queued or running (process group $(cat "$group_file")); sh pod_release.sh stop ends it"
 		exit 2
