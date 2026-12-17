@@ -161,8 +161,8 @@ loadShim[] := Block[
 
 $PacletRoot = DirectoryName[DirectoryName[$InputFileName]]
 
-(* The toolchain the shims are built against, leanprover/lean4:v4.36.0, from the paclet's lean-toolchain, which names the
-   toolchain of Native/lean-toolchain; and its version, v4.36.0. The file is an asset: the published archive carries only
+(* The toolchain the shims are built against, leanprover/lean4:v4.37.0, from the paclet's lean-toolchain, which names the
+   toolchain of Native/lean-toolchain; and its version, v4.37.0. The file is an asset: the published archive carries only
    the files of the paclet's declared extensions, so one at the paclet's root would be left out *)
 
 $pacletToolchainFile = FileNameJoin[{$PacletRoot, "Assets", "lean-toolchain"}]
@@ -186,7 +186,7 @@ leanProgram[dir_String, name_String] := FileNameJoin[{dir, name <> If[$Operating
 
 $searchPathSeparator = If[$OperatingSystem === "Windows", ";", ":"]
 
-(* The directory elan installs a toolchain in, leanprover--lean4---v4.36.0 for leanprover/lean4:v4.36.0, whether or not
+(* The directory elan installs a toolchain in, leanprover--lean4---v4.37.0 for leanprover/lean4:v4.37.0, whether or not
    it is installed; LeanLink's own toolchain's, and a program of it *)
 
 toolchainDirectory[pin_String] := FileNameJoin[{elanHome[], "toolchains", StringReplace[pin, {"/" -> "--", ":" -> "---"}]}]
@@ -203,13 +203,13 @@ leanToolchainDir[] := With[{dir = leanToolchainPath[]},
 
 leanRuntimeLibs[] := Switch[ $SystemID,
     "Windows-x86-64",
-        {{"libleanshared.dll", "libleanshared_1.dll", "libleanshared_2.dll", "libInit_shared.dll", "libLake_shared.dll"}, {"bin"}}
+        {{"libleanshared.dll", "libleanshared_1.dll", "libleanshared_2.dll", "libleanshared_3.dll", "libInit_shared.dll", "libLake_shared.dll"}, {"bin"}}
     ,
     "MacOSX-ARM64" | "MacOSX-x86-64",
-        {{"libleanshared.dylib", "libleanshared_1.dylib", "libleanshared_2.dylib", "libInit_shared.dylib", "libLake_shared.dylib"}, {"lib", "lean"}}
+        {{"libleanshared.dylib", "libleanshared_1.dylib", "libleanshared_2.dylib", "libleanshared_3.dylib", "libInit_shared.dylib", "libLake_shared.dylib"}, {"lib", "lean"}}
     ,
     _,
-        {{"libleanshared.so", "libleanshared_1.so", "libleanshared_2.so", "libInit_shared.so", "libLake_shared.so"}, {"lib", "lean"}}
+        {{"libleanshared.so", "libleanshared_1.so", "libleanshared_2.so", "libleanshared_3.so", "libInit_shared.so", "libLake_shared.so"}, {"lib", "lean"}}
 ]
 
 (* Why the shim could not be loaded, for the ::nolib message *)

@@ -15,7 +15,7 @@ RelatedGuides: [LeanLink]
 
 ## Details & Options
 
-- The value is a string such as `"leanprover/lean4:v4.36.0"`, the content of a Lake project's `lean-toolchain` file.
+- The value is a string such as `"leanprover/lean4:v4.37.0"`, the content of a Lake project's `lean-toolchain` file.
 - Compiled Lean files are tied to the Lean that built them: [LeanImport]() loads only what this toolchain builds.
 - [InstallLeanToolchain]() installs this toolchain, and [InstallMathlib]() installs the Mathlib release built with it.
 - [LeanImport]() of a project whose `lean-toolchain` names another toolchain gives a [Failure]() with the tag `"LeanToolchainMismatch"`, whose `"ProjectToolchain"` and `"RuntimeToolchain"` are the two names.
@@ -29,7 +29,7 @@ The toolchain of this LeanLink:
 $LeanToolchain
 ```
 
-<!-- => "leanprover/lean4:v4.36.0" -->
+<!-- => "leanprover/lean4:v4.37.0" -->
 
 Check a project's toolchain before importing from it:
 
@@ -47,10 +47,10 @@ An import from that project fails, and the failure names both toolchains:
 failure = LeanImport["Imports" -> {"Init.Prelude"}, "ProjectDir" -> dir]
 ```
 
-<!-- => Failure with the tag "LeanToolchainMismatch": the project pins leanprover/lean4:v4.35.0 but LeanLink's runtime is leanprover/lean4:v4.36.0 -->
+<!-- => Failure with the tag "LeanToolchainMismatch": the project pins leanprover/lean4:v4.35.0 but LeanLink's runtime is leanprover/lean4:v4.37.0 -->
 
 ```wl
 {failure["ProjectToolchain"], failure["RuntimeToolchain"]}
 ```
 
-<!-- => {"leanprover/lean4:v4.35.0", "leanprover/lean4:v4.36.0"} -->
+<!-- => {"leanprover/lean4:v4.35.0", "leanprover/lean4:v4.37.0"} -->

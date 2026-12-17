@@ -10,7 +10,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # --- Lean SDK ---
-set(LEAN_HOME "$ENV{HOME}/.elan/toolchains/leanprover--lean4---v4.36.0" CACHE PATH "Path to Lean installation")
+set(LEAN_HOME "$ENV{HOME}/.elan/toolchains/leanprover--lean4---v4.37.0" CACHE PATH "Path to Lean installation")
 
 # --- Wolfram LibraryLink ---
 set(WL_INCLUDE "/Applications/Wolfram 15.0.app/Contents/SystemFiles/IncludeFiles/C" CACHE PATH "Path to Wolfram LibraryLink headers")
@@ -72,7 +72,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     # there, the shim imported initialize_Init, l_Array_range and the rest of Init's symbols from
     # libleanshared.dll, which does not export them (they are libInit_shared.dll's since Lean 4.30), so
     # Windows refused to load it (error 127).
-    set(DEFAULT_LIBS ${LEAN_HOME}/lib/lean/libleanshared.dll.a ${LEAN_HOME}/lib/lean/libleanshared_1.dll.a ${LEAN_HOME}/lib/lean/libleanshared_2.dll.a ${LEAN_HOME}/lib/lean/libInit_shared.dll.a)
+    set(DEFAULT_LIBS ${LEAN_HOME}/lib/lean/libleanshared.dll.a ${LEAN_HOME}/lib/lean/libleanshared_1.dll.a ${LEAN_HOME}/lib/lean/libleanshared_2.dll.a ${LEAN_HOME}/lib/lean/libleanshared_3.dll.a ${LEAN_HOME}/lib/lean/libInit_shared.dll.a)
     target_link_libraries(LeanLinkShim PRIVATE -Wl,--enable-auto-import ${DEFAULT_LIBS})
     # Link the MinGW runtime statically. The shim's _Thread_local needs libgcc's
     # emulated-TLS helper (__emutls_get_address), which in turn needs winpthread;
