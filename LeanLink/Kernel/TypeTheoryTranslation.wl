@@ -30,6 +30,8 @@ Get[FileNameJoin[{DirectoryName[$InputFileName], "TypeTheoryTactics.wl"}]]
 
 Get[FileNameJoin[{DirectoryName[$InputFileName], "TacticReplay.wl"}]]
 
+Get[FileNameJoin[{DirectoryName[$InputFileName], "TacticNames.wl"}]]
+
 Get[FileNameJoin[{DirectoryName[$InputFileName], "TacticAssignments.wl"}]]
 
 Get[FileNameJoin[{DirectoryName[$InputFileName], "TacticGoals.wl"}]]

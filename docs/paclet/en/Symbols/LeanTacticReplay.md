@@ -66,10 +66,12 @@ RelatedTutorials: [TacticProofs, LeanLinkIntro, CheckingMathlib]
 | <code>"Environment"</code> | [Automatic]() | The TypeTheory environment to extend. It must omit the requested theorems. Any shared declarations must agree with the checked Lean dependencies. |
 | <code>"Trace"</code> | [Automatic]() | Compare the fresh capture with a supplied record, association of records or trace file. |
 | <code>"ModuleSetup"</code> | [None]() | A [File]() containing Lean's module setup JSON. |
+| <code>"NamedTactics"</code> | [False]() | Record the named TypeTheory tactic of each authored Lean tactic it can verify. Needs `"Refine"`. |
 
 - Tactics can invoke decision procedures, automation or user-defined macros. Lean runs the tactic. TypeTheory checks what it assigned to the goals. The recorded steps describe these assignments, so one line of source can account for several steps.
 - A solver can run checks on private goals and use only some results in its answer. The step's `"Expansion"` lists the generated events. TypeTheory checks the solver's assignment to the original goal.
 - With `"Refine"`, each assignment is checked against its goal with typed holes for the remaining work. A `"Focus"` step can select a goal by identifier, for example to choose a witness before proving a fact about it.
+- With `"NamedTactics" -> True`, LeanLink also tries the named TypeTheory tactic of each authored Lean tactic, such as `"Rewrite"` for a rule of `rw`, `"Introduce"` for `intro` or `"Apply"` of `Iff.refl` for the `rfl` that ends `rw` on an `↔` goal. A tactic is applied to the state the step started from. It is kept only when it leaves the goals of the checked step. The step then has a `"Named"` entry with the Lean text, the tactics, how the text was read and how the goals matched. A rewrite rule can be read with its arguments taken from the checked step. The checked tactics are unchanged.
 - With `"StepLemmas"`, TypeTheory checks each assignment as a definition with parameters for its open goals. The proof uses `"Apply"` and `"Exact"` to combine these definitions. A dependent argument can be supplied within another step.
 - A missing source, a term-only proof, an unresolved goal or an inconsistent trace gives a [Failure](). Use [LeanToTypeTheory]() to check ordinary proof terms.
 - Lean kernel exports and WXF slices contain declarations. Recovering a tactic script requires either the source of the Lean proof or a recorded script. In a project with custom tactics, supply the imports and parser extensions used by the source.

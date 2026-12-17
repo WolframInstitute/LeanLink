@@ -23,7 +23,7 @@ Begin["`Private`"];
 
 Options[TypeTheoryToLean] = {"ProofStyle" -> "Terms", "LeanEnvironment" -> None}
 
-Options[LeanTacticReplay] = {"Environment" -> Automatic, "Trace" -> Automatic, "ModuleSetup" -> None, Method -> Automatic}
+Options[LeanTacticReplay] = {"Environment" -> Automatic, "Trace" -> Automatic, "ModuleSetup" -> None, "NamedTactics" -> False, Method -> Automatic}
 
 $typeTheoryTranslationFile = FileNameJoin[{DirectoryName[$InputFileName], "TypeTheoryTranslation.wl"}]
 

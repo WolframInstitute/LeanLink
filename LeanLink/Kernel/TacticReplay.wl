@@ -66,6 +66,7 @@ LeanTacticReplay[lean_LeanEnvironment, names : All | {__String}, OptionsPattern[
     $environmentTerms = First[lean],
     $replayModuleChecks = <||>,
     method = OptionValue[Method],
+    $namedTactics = TrueQ[OptionValue["NamedTactics"]],
     base = OptionValue["Environment"],
     evidence = OptionValue["Trace"],
     setup = OptionValue["ModuleSetup"],
@@ -433,6 +434,8 @@ prepareReplay[env_, trace_, term_, requested_, source_, goal_ : Automatic] := Bl
     ];
     initial = initialReplay[env, statement, levels];
     method = Replace[requested, Automatic :> If[MemberQ[initial["Properties"], "CoreGoals"], "Refine", "StepLemmas"]];
+    (* a named tactic is compared with the goals of the refinement: the goals of step lemmas close over their contexts *)
+    If[$namedTactics && method =!= "Refine", bridgeFailure["NamedTacticsNeedRefine", "Named tactics need Method -> \"Refine\", which needs a TypeTheory with core goals.", {}]];
     bytes = ToCharacterCode[source, "UTF-8"];
     original = proofSlice[bytes, trace["commandSpan"]];
     result = Switch[ method,
@@ -1059,6 +1062,7 @@ replayRefinements[initial_, trace_, source_] := Block[{
     term,
     action,
     record,
+    before,
     replacements,
     links = CreateDataStructure["DynamicArray"]
 },
@@ -1100,7 +1104,10 @@ replayRefinements[initial_, trace_, source_] := Block[{
         AssociateTo[seen, id -> First[tacticProofData[proof]["Goals"]]];
         record = stepRecord[step, byEvent, Length[proof["Tactics"]] + 1];
         action = refineTactic[term, choices, refineOrigin[record]];
+        before = proof;
         proof = replayAction[proof, action, id];
+        (* after the origin: a named tactic is recorded with the step and changes nothing of the checked script *)
+        If[$namedTactics, With[{named = namedStep[env, trace["name"], byEvent, record, before, proof]}, If[named =!= None, record["Named"] = named]]];
         after = proof["CoreGoals"];
         If[(#["Id"]& /@ after) =!= Join[children[[new]], idsOpen], bridgeFailure["TacticGoalCount", "The goals following `1` are missing or out of order.", {id}]];
         MapThread[Function[{a, b}, checkReplayGoal[env, a, b, actual["Context"]]], {Take[after, Length[new]], expected}];
