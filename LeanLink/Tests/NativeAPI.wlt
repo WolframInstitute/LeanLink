@@ -1164,7 +1164,7 @@ VerificationTest[
 
 VerificationTest[
     StringTrim[Import[FileNameJoin[{DirectoryName[Wolfram`LeanLink`Private`$PacletRoot], "Native", "lean-toolchain"}], "Text"]],
-    Wolfram`LeanLink`Private`$LeanToolchain,
+    Wolfram`LeanLink`$LeanToolchain,
     TestID -> "Paclet-Toolchain-Pin"
 ]
 
@@ -1205,5 +1205,70 @@ VerificationTest[
    toolchain the shim is built against *)
 
 VerificationTest[Length[LeanImport["Init.Prelude", "ProjectDir" -> CreateDirectory[]]] > 1000, True, TestID -> "Import-Module-Outside-Projects"]
+
+(* $LeanToolchain is public: a consumer compares it with a project's lean-toolchain before importing *)
+
+VerificationTest[
+    {Context[$LeanToolchain], StringStartsQ[$LeanToolchain, "leanprover/lean4:v"], MemberQ[Names["Wolfram`LeanLink`*"], "$LeanToolchain"]},
+    {"Wolfram`LeanLink`", True, True},
+    TestID -> "Toolchain-PublicSymbol"
+]
+
+(* A project pinned to another Lean than the runtime's cannot load: the Failure names both toolchains, where the load
+   error alone named a file. The pinned toolchain need not be installed for it. *)
+
+VerificationTest[
+    Module[{dir = CreateDirectory[], result},
+        Export[FileNameJoin[{dir, "lean-toolchain"}], "leanprover/lean4:v4.35.0\n", "Text"];
+        result = LeanImport["Imports" -> {"Init.Prelude"}, "ProjectDir" -> dir];
+        DeleteDirectory[dir, DeleteContents -> True];
+        {FailureQ[result], result["Tag"], result["ProjectToolchain"], result["RuntimeToolchain"], result["MessageParameters"]}
+    ],
+    {True, "LeanToolchainMismatch", "leanprover/lean4:v4.35.0", $LeanToolchain, {"leanprover/lean4:v4.35.0", $LeanToolchain}},
+    TestID -> "Import-ToolchainMismatch-NamesBoth"
+]
+
+VerificationTest[
+    Module[{dir = CreateDirectory[], result},
+        Export[FileNameJoin[{dir, "lean-toolchain"}], "leanprover/lean4:v4.35.0\n", "Text"];
+        result = LeanImport["Init.Prelude", "ProjectDir" -> dir, "Filter" -> "Nat"];
+        DeleteDirectory[dir, DeleteContents -> True];
+        {FailureQ[result], result["Tag"], StringContainsQ[TextString[result["Message"]], "v4.35.0"] && StringContainsQ[TextString[result["Message"]], $LeanToolchain]}
+    ],
+    {True, "LeanToolchainMismatch", True},
+    TestID -> "Import-ToolchainMismatch-ModuleForm"
+]
+
+(* The same pin as the runtime's is no mismatch: a module that is not there fails as before *)
+
+VerificationTest[
+    Module[{dir = CreateDirectory[], evaluation},
+        Export[FileNameJoin[{dir, "lean-toolchain"}], $LeanToolchain <> "\n", "Text"];
+        evaluation = EvaluationData[LeanImport["Imports" -> {"NoSuchModule.Anywhere"}, "ProjectDir" -> dir]];
+        DeleteDirectory[dir, DeleteContents -> True];
+        evaluation["Result"]
+    ]
+    ,
+    $Failed
+    ,
+    {LeanImport::err}
+    ,
+    TestID -> "Import-SameToolchain-FailsAsBefore"
+]
+
+(* A project above the folder given is the one that pins the toolchain *)
+
+VerificationTest[
+    Module[{root = CreateDirectory[], inner, pins},
+        inner = CreateDirectory[FileNameJoin[{root, "a", "b"}], CreateIntermediateDirectories -> True];
+        pins = {Wolfram`LeanLink`Private`nearestToolchainPin[inner]};
+        Export[FileNameJoin[{root, "lean-toolchain"}], "leanprover/lean4:v4.35.0\n", "Text"];
+        AppendTo[pins, Wolfram`LeanLink`Private`nearestToolchainPin[inner]];
+        DeleteDirectory[root, DeleteContents -> True];
+        pins
+    ],
+    {None, "leanprover/lean4:v4.35.0"},
+    TestID -> "Toolchain-NearestPin"
+]
 
 EndTestSection[]

@@ -74,6 +74,8 @@ LeanListConstants::usage = "LeanListConstants[opts] lists all constants as \[Lef
 
 LeanLoadEnvironment::usage = "LeanLoadEnvironment[{\"Module1\", ...}, searchPath] loads a Lean environment handle for repeated queries."
 
+$LeanToolchain::usage = "$LeanToolchain gives the Lean toolchain LeanLink's runtime is built against, as a lean-toolchain file names it."
+
 LeanFreeEnvironment::usage = "LeanFreeEnvironment[environment] or LeanFreeEnvironment[handle] releases an imported environment, with what its evaluations use: the state they start from and an isolated evaluator process. \"EvaluatorOnly\" -> True releases only those."
 
 (* Interactive proof objects *)
@@ -437,6 +439,53 @@ manifestPathDependencies[dir_String] := With[{manifest = Quiet[Import[FileNameJo
     If[AssociationQ[manifest], Select[Cases[Lookup[manifest, "packages", {}], KeyValuePattern[{"type" -> "path", "dir" -> d_String}] :> ExpandFileName[FileNameJoin[{dir, d}]]], DirectoryQ], {}]
 ]
 
+(* The toolchain a project pins: the lean-toolchain file of its folder or of the nearest folder above it *)
+
+nearestToolchainPin[projDir_String] := Block[{dir = projDir, tc},
+    While[StringLength[dir] > 1,
+        tc = FileNameJoin[{dir, "lean-toolchain"}];
+        If[FileExistsQ[tc], Return[StringTrim[Import[tc, "Text"]], Block]];
+        dir = DirectoryName[dir]
+    ];
+    None
+]
+
+(* Why nothing of a project loaded, when the cause is its Lean: a project pinned to another toolchain than the runtime's
+   has .olean files the runtime cannot read, and so has its toolchain's own library. Lean's reason names the first file. *)
+
+toolchainMismatch[projDir_String] := Block[{pin = nearestToolchainPin[projDir], reason = lastLoadError[]},
+    Which[
+        StringQ[pin] && StringReplace[pin, StartOfString ~~ ___ ~~ ":" -> ""] =!= $LeanToolchainVersion,
+            Failure[
+                "LeanToolchainMismatch",
+                <|
+                    "MessageTemplate" -> "The project pins `1` but LeanLink's runtime is `2`: it cannot load what that toolchain builds.",
+                    "MessageParameters" -> {pin, $LeanToolchain},
+                    "ProjectToolchain" -> pin,
+                    "RuntimeToolchain" -> $LeanToolchain,
+                    "ProjectDirectory" -> projDir,
+                    "Reason" -> reason
+                |>
+            ]
+        ,
+        StringQ[reason] && StringContainsQ[reason, "incompatible header"],
+            Failure[
+                "LeanToolchainMismatch",
+                <|
+                    "MessageTemplate" -> "A compiled file was built by another Lean than LeanLink's runtime `1`: `2`",
+                    "MessageParameters" -> {$LeanToolchain, reason},
+                    "ProjectToolchain" -> Replace[pin, None -> Missing["NotPinned"]],
+                    "RuntimeToolchain" -> $LeanToolchain,
+                    "ProjectDirectory" -> projDir,
+                    "Reason" -> reason
+                |>
+            ]
+        ,
+        True,
+            None
+    ]
+]
+
 (* every path dependency of a project, direct or through other path dependencies, each once *)
 
 lakePathDependencies[projDir_String] := Rest @ FixedPoint[DeleteDuplicates[Join[#, Flatten[manifestPathDependencies /@ #]]]&, {ExpandFileName[projDir]}]
@@ -445,17 +494,13 @@ lakePathDependencies[projDir_String] := Rest @ FixedPoint[DeleteDuplicates[Join[
    dependencies), its path dependencies wherever they live, then its toolchain's library. *)
 
 resolveSearchPath[projDir_String] := Block[{pkgsRoot = FileNameJoin[{projDir, ".lake", "packages"}], leanLib},
-    leanLib = Block[{dir = projDir, tc, version},
-        While[StringLength[dir] > 1,
-            tc = FileNameJoin[{dir, "lean-toolchain"}];
-            If[ FileExistsQ[tc],
-                version = StringTrim[Import[tc, "Text"]];
-                Return[FileNameJoin[{toolchainDirectory[version], "lib", "lean"}], Block]
-            ];
-            dir = DirectoryName[dir]
-        ];
-        (* no lean-toolchain above it: Lean's own library of the toolchain the shim is built against *)
-        Replace[leanToolchainDir[], {tc_String :> FileNameJoin[{tc, "lib", "lean"}], _ -> Nothing}]
+    leanLib = Replace[
+        nearestToolchainPin[projDir],
+        {
+            pin_String :> FileNameJoin[{toolchainDirectory[pin], "lib", "lean"}],
+            (* no lean-toolchain above it: Lean's own library of the toolchain the shim is built against *)
+            _ :> Replace[leanToolchainDir[], {tc_String :> FileNameJoin[{tc, "lib", "lean"}], _ -> Nothing}]
+        }
     ];
     StringRiffle[
         Select[
@@ -3075,8 +3120,11 @@ LeanImport[module_String, opts : OptionsPattern[]] /; ! StringContainsQ[module, 
                     ,
                     {}
                 ];
-                If[Length[envAssoc] === 0, Return[$Failed, Block]];
-                results = LeanEnvironment[Join[envAssoc, <|"_Handle" -> Last[handles], "_Handles" -> DeleteDuplicates[handles]|>]];
+                (* nothing loaded: say so, and why when the project is built for another Lean *)
+                results = If[ Length[envAssoc] === 0,
+                    Replace[toolchainMismatch[projDir], None -> $Failed],
+                    LeanEnvironment[Join[envAssoc, <|"_Handle" -> Last[handles], "_Handles" -> DeleteDuplicates[handles]|>]]
+                ];
             ];
             Return[results, Block]
         ]
@@ -3271,6 +3319,7 @@ LeanImport[opts : OptionsPattern[]] := Block[{handle, kinds, imports, projDir},
         ];
         (* modules that loaded but have no constant the filter keeps are not a failed load *)
         If[ Length[envAssoc] === 0,
+            If[handles === {}, With[{mismatch = toolchainMismatch[projDir]}, If[FailureQ[mismatch], Return[mismatch, Block]]]];
             If[ handles === {} || OptionValue["Filter"] === "",
                 Message[LeanImport::err, loadFailureText[imports, resolveSearchPath[projDir]]],
                 Message[LeanImport::nomatch, OptionValue["Filter"], imports]

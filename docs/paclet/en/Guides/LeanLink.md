@@ -30,6 +30,7 @@ Links: ["[Lean 4 (lean-lang.org)](https://lean-lang.org/)", "[Mathlib4 (GitHub)]
 
 - [InstallLeanToolchain]() install the Lean toolchain LeanLink is built against, with elan
 - [InstallMathlib]() install the Mathlib release built with LeanLink's toolchain, as a Lake project
+- [$LeanToolchain]() the Lean toolchain LeanLink's runtime is built against
 - [MathlibInstallation]() the status, directory and pinned versions of the installation
 
 ### Environments and terms

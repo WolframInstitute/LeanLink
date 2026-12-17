@@ -17,7 +17,7 @@ VerificationTest[
     With[{installation = MathlibInstallation[]},
         {
             Keys[installation],
-            installation["Toolchain"] === Wolfram`LeanLink`Private`$LeanToolchain,
+            installation["Toolchain"] === Wolfram`LeanLink`$LeanToolchain,
             installation["Revision"] === $pin["rev"],
             installation["Directory"] === FileNameJoin[{$UserBaseDirectory, "ApplicationData", "LeanLink", "Mathlib", Wolfram`LeanLink`Private`$LeanToolchainVersion}]
         }
@@ -343,7 +343,7 @@ VerificationTest[
 otherVersionsFixture[body_] := withTemporaryDirectory[Function[root,
     Scan[CreateDirectory[FileNameJoin[{root, #}]]&, {"older", "norecord", Wolfram`LeanLink`Private`$LeanToolchainVersion, "elsewhere"}];
     Export[FileNameJoin[{root, "older", "leanlink-mathlib.json"}], <|"Toolchain" -> "leanprover/lean4:v4.0.0"|>, "RawJSON"];
-    Scan[Export[FileNameJoin[{root, #, "leanlink-mathlib.json"}], <|"Toolchain" -> Wolfram`LeanLink`Private`$LeanToolchain|>, "RawJSON"]&, {Wolfram`LeanLink`Private`$LeanToolchainVersion, "elsewhere"}];
+    Scan[Export[FileNameJoin[{root, #, "leanlink-mathlib.json"}], <|"Toolchain" -> Wolfram`LeanLink`$LeanToolchain|>, "RawJSON"]&, {Wolfram`LeanLink`Private`$LeanToolchainVersion, "elsewhere"}];
     Block[{Wolfram`LeanLink`Private`mathlibRoot = (root&)}, body[root]]
 ]]
 

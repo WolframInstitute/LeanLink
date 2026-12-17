@@ -29,7 +29,7 @@ VerificationTest[
 ]
 
 VerificationTest[
-    {StringStartsQ[Wolfram`LeanLink`Private`$LeanToolchain, "leanprover/lean4:v"], Wolfram`LeanLink`Private`$LeanToolchain === "leanprover/lean4:" <> Wolfram`LeanLink`Private`$LeanToolchainVersion},
+    {StringStartsQ[Wolfram`LeanLink`$LeanToolchain, "leanprover/lean4:v"], Wolfram`LeanLink`$LeanToolchain === "leanprover/lean4:" <> Wolfram`LeanLink`Private`$LeanToolchainVersion},
     {True, True},
     TestID -> "Toolchain-Name"
 ]
@@ -82,7 +82,7 @@ VerificationTest[
                     <|"ExitCode" -> 0, "StandardOutput" -> "", "StandardError" -> ""|>
                 ]
             },
-            Reap[InstallLeanToolchain[]] === {File[directory], {{{"/elan", "toolchain", "install", Wolfram`LeanLink`Private`$LeanToolchain}}}}
+            Reap[InstallLeanToolchain[]] === {File[directory], {{{"/elan", "toolchain", "install", Wolfram`LeanLink`$LeanToolchain}}}}
         ]
     ]],
     True,

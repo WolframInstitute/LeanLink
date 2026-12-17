@@ -20,7 +20,7 @@ files = Wolfram`LeanLink`Private`mathlibProjectFiles[];
 lake = Wolfram`LeanLink`Private`toolchainProgram["lake"];
 
 If[ ! FileExistsQ[lake],
-    Print["The toolchain ", Wolfram`LeanLink`Private`$LeanToolchain, " is not installed. Install it with: elan toolchain install ", Wolfram`LeanLink`Private`$LeanToolchain];
+    Print["The toolchain ", Wolfram`LeanLink`$LeanToolchain, " is not installed. Install it with: elan toolchain install ", Wolfram`LeanLink`$LeanToolchain];
     Exit[1]
 ];
 
