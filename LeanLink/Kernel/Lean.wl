@@ -253,6 +253,7 @@ provisionLeanRuntime[shimPath_String] := Module[{libDir = DirectoryName[shimPath
     (* On Windows the runtime's own DLLs need more of the toolchain (libc++.dll),
        so its bin directory goes on PATH as well. *)
     If[$OperatingSystem === "Windows" && leanToolchainDir[] =!= $Failed, addRuntimeSearchPath[FileNameJoin[Prepend[sub, leanToolchainDir[]]]]];
+    If[leanToolchainDir[] =!= $Failed, addToolchainPrograms[FileNameJoin[{leanToolchainDir[], "bin"}]]];
     (* Already provisioned (or a self-contained build): just expose the directory. *)
     If[ FileExistsQ[primary],
         addRuntimeSearchPath[libDir];
@@ -289,6 +290,16 @@ addRuntimeSearchPath[libDir_String] := Module[{var, sep, cur},
     If[var === None, Return[]];
     cur = Environment[var];
     If[! StringQ[cur] || ! StringContainsQ[cur, libDir], SetEnvironment[var -> libDir <> If[StringQ[cur] && cur =!= "", sep <> cur, ""]]]
+]
+
+(* A tactic that runs a program of the toolchain from inside the shim finds it on PATH: bv_decide runs the SAT solver
+   cadical, which lean finds next to itself, but the kernel's program is not in the toolchain. The toolchain's bin goes
+   last on PATH, so that every program PATH found before still comes first. *)
+
+addToolchainPrograms[bin_String] := With[{cur = Environment["PATH"]},
+    If[ DirectoryQ[bin] && ! (StringQ[cur] && MemberQ[StringSplit[cur, $searchPathSeparator], bin]),
+        SetEnvironment["PATH" -> If[StringQ[cur] && cur =!= "", cur <> $searchPathSeparator <> bin, bin]]
+    ]
 ]
 
 (* Dev project root: set only when Native/ exists as sibling (dev mode) *)
