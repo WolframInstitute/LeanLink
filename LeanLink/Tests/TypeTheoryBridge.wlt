@@ -398,6 +398,29 @@ VerificationTest[
     TestID -> "LeanToTypeTheory-quotients-without-the-rules-for-them"
 ]
 
+(* a batch that fails is added again one constant at a time to name the constant: a replay that fails as the batch did
+   names it, and one that fails in another way, as at the symbolic kernel's recursion limit, leaves the batch's failure
+   the failure and is kept beside it *)
+VerificationTest[
+    With[{
+        batch = Failure["TypeMismatch", <|"MessageTemplate" -> "a term does not have the type expected there."|>],
+        limit = Failure["RecursionLimit", <|"MessageTemplate" -> "The computation goes deeper than the kernel can recurse."|>]
+    },
+        With[{same = Wolfram`LeanLink`Private`locatedFailure["c", batch, batch, False], other = Wolfram`LeanLink`Private`locatedFailure["c", batch, limit, False]},
+            {
+                {same["Constant"], same["TypeTheoryFailure"], KeyExistsQ[Last[same], "ReplayFailure"]},
+                {other["TypeTheoryFailure"], KeyExistsQ[Last[other], "Constant"], other["ReplayConstant"], other["ReplayFailure"]["Constant"], other["ReplayFailure"]["TypeTheoryFailure"]},
+                StringContainsQ[other["Message"], "rejects the import: a term does not have the type expected there."],
+                StringContainsQ[other["ReplayFailure"]["Message"], "rejects the Lean constant c: The computation goes deeper"]
+            }
+        ]
+    ]
+    ,
+    {{"c", "TypeMismatch", False}, {"TypeMismatch", False, "c", "c", "RecursionLimit"}, True, True}
+    ,
+    TestID -> "A-replay-that-fails-in-another-way-keeps-the-batch-failure"
+]
+
 (* ================================================================ *)
 (* To Lean                                                           *)
 (* ================================================================ *)

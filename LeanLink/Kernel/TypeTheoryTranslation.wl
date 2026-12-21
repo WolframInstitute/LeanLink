@@ -215,17 +215,50 @@ enclosedTemplate[before_String, TemplateObject[parts_List, rest___], after_Strin
 
 enclosedTemplate[before_String, other_, after_String] := before <> ToString[other] <> after
 
+(* A batch that fails is added again one constant at a time, to name the constant. That replay runs in TypeTheory's
+   symbolic kernel, which can fail where the compiled kernel that checked the batch does not, as at its recursion
+   limit: only a replay that fails as the batch did locates the batch's failure. *)
 locateFailure[baseEnvironment_, order_List, failure_] := Block[{environment = baseEnvironment},
     Scan[
         Function[name,
             environment = TypeTheoryEnvironment[environment, importedDeclarations[environment, name]];
-            If[FailureQ[environment], Throw[rejection[name, environment, AnyTrue[order, quotientConstantQ] && ! quotientsQ[baseEnvironment] && ! rewriteRulesAllowedQ[baseEnvironment]], $bridgeTag]]
+            If[ FailureQ[environment],
+                Throw[locatedFailure[name, failure, environment, AnyTrue[order, quotientConstantQ] && ! quotientsQ[baseEnvironment] && ! rewriteRulesAllowedQ[baseEnvironment]], $bridgeTag]
+            ]
         ]
         ,
         order
     ];
     Throw[failure, $bridgeTag]
 ]
+
+(* the replay fails as the batch did: the failure is that of the constant *)
+locatedFailure[name_String, Failure[tag_, _], replay : Failure[tag_, _Association], quotientsQ_] := rejection[name, replay, quotientsQ]
+
+(* the replay fails in another way: the batch's failure stays the failure, and the replay's is kept beside it *)
+locatedFailure[name_String, Failure[tag_, data_Association], replay_, quotientsQ_] := Failure[
+    "RejectedByTypeTheory"
+    ,
+    Join[
+        data
+        ,
+        <|
+            "MessageTemplate" -> enclosedTemplate[
+                "TypeTheory rejects the import: ",
+                Lookup[data, "MessageTemplate", tag],
+                " Added one at a time, the Lean constants first fail at " <> name <> ", in another way (\"ReplayFailure\")."
+            ]
+            ,
+            "TypeTheoryFailure" -> tag
+            ,
+            "ReplayConstant" -> name
+            ,
+            "ReplayFailure" -> Replace[replay, failure : Failure[_, _Association] :> rejection[name, failure, quotientsQ]]
+        |>
+    ]
+]
+
+locatedFailure[name_String, _, replay_, quotientsQ_] := rejection[name, replay, quotientsQ]
 
 (* === Quotients === *)
 
