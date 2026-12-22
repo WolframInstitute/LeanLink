@@ -161,6 +161,29 @@ importExportSlice[slice_Association, base_: Automatic] := catchBridgeFailure @ w
     ]
 ]
 
+(* the names for a slice over a library: the Prelude's Boolean comparisons are Lean's too, and unmapped Lean's would have
+   no role, the library's having it, and would compare literals such as 2^32 one successor at a time *)
+$libraryLeanNames := Join[$preludeLeanNames, <|HoldComplete["lessEqual"] -> "Nat.ble", HoldComplete["equal"] -> "Nat.beq"|>]
+
+(* A slice over a library environment whose constants the Lean constants of names (HoldComplete[key] -> Lean name, as
+   $libraryLeanNames) are read as. An import skips a constant the base has, so here every skipped one must be in names:
+   a Lean constant that only shares its name with a constant of the library is refused. Lean's Nat.gcd, Nat.land and the
+   other operations the library has no role for get one only with computing True: the kernel then computes them on
+   literals, which is faster but unchecked, and the axiom closure of a term that uses them names them. *)
+importExportSlice[path_String, base_, names_Association, computing_: False] := importExportSlice[BinaryDeserialize[ReadByteArray[path]], base, names, computing]
+
+importExportSlice[slice_Association, base_, names_Association, computing_: False] := catchBridgeFailure @ Block[{here, repeated, aliases, collisions},
+    here = KeySelect[names, Function[key, Replace[key, HoldComplete[name_] :> KeyExistsQ[base, name]]]];
+    repeated = Keys[Select[Counts[Values[here]], GreaterThan[1]]];
+    If[repeated =!= {}, bridgeFailure["RepeatedName", "The Lean constants `1` are the names of more than one constant.", {repeated}]];
+    aliases = Association[KeyValueMap[Function[{key, lean}, lean -> key], here]];
+    collisions = Select[Complement[Keys[slice["Constants"]], Keys[aliases]], Function[name, KeyExistsQ[base, name]]];
+    If[collisions =!= {}, bridgeFailure["NameCollision", "The Lean constants `1` have the names of other constants of the environment.", {collisions}]];
+    Block[{$goalAliases = aliases, $goalNatRoles = If[TrueQ[computing], Keys[Lookup[Replace[Information[base, "NaturalNumbers"], Except[_Association] -> <||>], "Operations", <||>]], Values[$leanNatOperations]]},
+        importExportSlice[slice, base]
+    ]
+]
+
 (* the terms of the fields table, for TypeTheory's compiled kernel to write their rows at once, as it does from 0.17.0
    ($compiledKernelSeed), where the walk of the records finds them; the variable is read held, since coreHead would
    give its value *)

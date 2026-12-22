@@ -1044,4 +1044,23 @@ If[ MemberQ[First /@ Options[TypeTheoryTheorem], "Tactics"],
     ]
 ]
 
+(* Lean's Nat.add, Nat.mul, Nat.pow, ... and Boolean operations (leanexport slice), over TypeTheory's library: the types
+   are the library's, and a Lean constant is skipped only where the names given say which constant it is *)
+VerificationTest[
+    Block[{path = FileNameJoin[{Wolfram`LeanLink`Private`$PacletRoot, "Tests", "Fixtures", "natural-operations.wxf"}], base = TypeTheoryEnvironment["NumberTheory"], names, taken, import},
+        names = KeyDrop[Wolfram`LeanLink`Private`$preludeLeanNames, {HoldComplete[Plus]}];
+        taken = TypeTheoryEnvironment[base, {TypeTheoryDefinition["Nat.add", Function[{Typed[m, NonNegativeIntegers], Typed[n, NonNegativeIntegers]}, m]]}];
+        import = Wolfram`LeanLink`Private`importExportSlice[path, ##]&;
+        {
+            KeyExistsQ[import[base, names], "Nat.add"],
+            First[import[base, Append[names, HoldComplete[Factorial] -> "Nat.mul"]]],
+            First[import[taken, names]]
+        }
+    ]
+    ,
+    {True, "RepeatedName", "NameCollision"}
+    ,
+    TestID -> "A-slice-over-a-library-skips-only-the-constants-named"
+]
+
 EndTestSection[]
