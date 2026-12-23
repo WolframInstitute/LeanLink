@@ -74,7 +74,14 @@ def answer (base : Elab.Command.State) (stdout : IO.FS.Stream) (line : String) :
     catch error =>
       send stdout (failure (request.getObjValD "id") error.toString)
 
+/-- The line of `/proc/self/status` that names this process's parent, on Linux only. -/
+def parent : IO (Option String) := do
+  try
+    return (← IO.FS.readFile "/proc/self/status").splitOn "\n" |>.find? (·.startsWith "PPid:")
+  catch _ => return none
+
 unsafe def run : IO Unit := do
+  let kernel ← parent
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
   initSearchPath (← findSysroot)
@@ -89,14 +96,22 @@ unsafe def run : IO Unit := do
   if base.messages.hasErrors then throw (IO.userError (← messages base))
   let base := { base with messages := {} }
   send stdout (Json.mkObj [("id", setup.getObjValD "id"), ("ok", toJson true)])
-  -- Each request runs on a thread of its own while this one waits for the next line. The end of the input means
-  -- the kernel that started the worker has exited or let it go, and the worker then exits at once, even in the
-  -- middle of an evaluation that loops, which would otherwise run on, orphaned, until killed. The kernel sends a
-  -- request only after the reply to the one before, or kills the worker, so requests do not overlap.
+  -- Each request runs on a thread of its own. When the kernel that started the worker has exited or let it go, the
+  -- worker exits at once, even in the middle of an evaluation that loops, which would otherwise run on, orphaned, until
+  -- killed. The kernel sends a request only after the reply to the one before, or kills the worker, so requests do not
+  -- overlap. A thread that waits for input holds the C library's lock of stdin, and exit waits for it with glibc 2.39
+  -- (Ubuntu 24.04), so an evaluation that exits the process would hang until the time limit. On Linux, then, the end of
+  -- the input is seen between requests only, and during one a change of the parent process says that the kernel exited.
+  if kernel.isSome then
+    let _ ← IO.asTask (prio := .dedicated) do
+      while true do
+        IO.sleep 500
+        if (← parent) != kernel then IO.Process.exit 0
   while true do
     let line ← stdin.getLine
     if line.isEmpty then IO.Process.exit 0
-    let _ ← IO.asTask (prio := .dedicated) (answer base stdout line)
+    let request ← IO.asTask (prio := .dedicated) (answer base stdout line)
+    if kernel.isSome then let _ ← IO.wait request
 
 end LeanLinkEvaluator
 
