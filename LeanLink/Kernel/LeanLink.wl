@@ -22,14 +22,12 @@ Begin["`Private`"];
 (* Lean runtime helpers                                                         *)
 (* ============================================================================ *)
 
-(* Honor ELAN_HOME (containers relocate elan, e.g. /opt/elan). Inlined rather
-   than calling Lean.wl's elanHome[]: this is evaluated at load, before Lean.wl. *)
+(* lake or lean for a project: elan's launcher, which picks the toolchain the project pins, or, where a toolchain is
+   installed without elan's launchers, as in a container, that toolchain's own program *)
 
-$ElanBin = FileNameJoin[{Replace[Environment["ELAN_HOME"], Except[_String] :> FileNameJoin[{$HomeDirectory, ".elan"}]], "bin"}]
-
-$LakeBin = FileNameJoin[{$ElanBin, If[$OperatingSystem === "Windows", "lake.exe", "lake"]}]
-
-$LeanBin = FileNameJoin[{$ElanBin, If[$OperatingSystem === "Windows", "lean.exe", "lean"]}]
+projectProgram[projDir_String, name_String] := With[{launcher = leanProgram[FileNameJoin[{elanHome[], "bin"}], name]},
+    If[FileExistsQ[launcher], launcher, leanProgram[FileNameJoin[{projectToolchain[projDir]["Dir"], "bin"}], name]]
+]
 
 $CodeLean = PacletObject["Wolfram/LeanLink"]["AssetLocation", "CodeLean"]
 
@@ -37,7 +35,7 @@ isLakeProject[dir_String] := AnyTrue[{"lakefile.lean", "lakefile.toml", "lean-to
 
 runLean[projDir_String, args_List] := Block[{cmd, res},
     If[! FileExistsQ[$CodeLean], Return[<|"ExitCode" -> 1, "StandardOutput" -> "", "StandardError" -> "code.lean not found at: " <> ToString[$CodeLean]|>]];
-    cmd = If[isLakeProject[projDir], {$LakeBin, "env", "lean", "--run", $CodeLean, Sequence @@ args}, {$LeanBin, "--run", $CodeLean, Sequence @@ args}];
+    cmd = Join[If[isLakeProject[projDir], {projectProgram[projDir, "lake"], "env"}, {}], {projectProgram[projDir, "lean"], "--run", $CodeLean}, args];
     If[! FileExistsQ[First[cmd]], Return[<|"ExitCode" -> 1, "StandardOutput" -> "", "StandardError" -> "Binary not found: " <> First[cmd]|>]];
     (* Not the LEAN_PATH of the kernel's process: lake env sets the project's, and a
        lean of its own finds its library itself. *)

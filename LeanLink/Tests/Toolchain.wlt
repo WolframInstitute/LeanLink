@@ -34,6 +34,36 @@ VerificationTest[
     TestID -> "Toolchain-Name"
 ]
 
+(* ---- The programs of a project ---- *)
+
+(* elan's launcher where there is one, else the program of the toolchain the project pins *)
+
+VerificationTest[
+    withTemporaryDirectory[Function[directory,
+        Block[{Wolfram`LeanLink`Private`elanHome = (directory&), program, own},
+            program := Wolfram`LeanLink`Private`projectProgram[directory, "lean"];
+            own = Wolfram`LeanLink`Private`leanProgram[FileNameJoin[{directory, "toolchains", "leanprover--lean4---v4.0.0", "bin"}], "lean"];
+            Export[FileNameJoin[{directory, "lean-toolchain"}], "leanprover/lean4:v4.0.0\n", "Text"];
+            {program === own, fakeToolchain[directory]; program === Wolfram`LeanLink`Private`leanProgram[FileNameJoin[{directory, "bin"}], "lean"]}
+        ]
+    ]],
+    {True, True},
+    TestID -> "Toolchain-ProgramOfAProject"
+]
+
+(* without elan's launchers, the functions that start lake run the toolchain's own *)
+
+VerificationTest[
+    With[{toolchain = Wolfram`LeanLink`Private`leanToolchainPath[], examples = PacletObject["Wolfram/LeanLink"]["AssetLocation", "Examples"]},
+        Block[{Wolfram`LeanLink`Private`projectProgram = Function[{directory, name}, Wolfram`LeanLink`Private`leanProgram[FileNameJoin[{toolchain, "bin"}], name]]},
+            {LeanListTheorems["Files" -> {examples}, "Filter" -> "modus_ponens"], Head[LeanCallGraph["or_comm_proof", "Files" -> {examples}]]}
+        ]
+    ],
+    {_Dataset ? (Length[#] > 0&), Graph},
+    SameTest -> MatchQ,
+    TestID -> "Toolchain-ProgramsWithoutElanLaunchers"
+]
+
 (* ---- Options and callbacks ---- *)
 
 VerificationTest[InstallLeanToolchain["Unknown" -> True]["Tag"], "InvalidOption", TestID -> "Toolchain-UnknownOptionRejected"]
