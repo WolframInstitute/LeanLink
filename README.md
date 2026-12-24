@@ -76,7 +76,7 @@ LeanEvaluate["(List.range 10).map (· ^ 2)"]
 
 ### Tactic proofs in both directions
 
-`LeanTacticReplay` is new in LeanLink 1.3.2 and needs the native shim of that release. With TypeTheory 0.94.1, a complete script can start from a TypeTheory statement. For example, Lean can infer a witness while solving an equality.
+`LeanTacticReplay` is new in LeanLink 1.3.2 and needs the native shim of that release. With TypeTheory 0.94.1 or later, a complete script can start from a TypeTheory statement. For example, Lean can infer a witness while solving an equality.
 
 ```wolfram
 Needs["Wolfram`LeanLink`"]

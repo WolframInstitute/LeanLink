@@ -159,6 +159,28 @@ TypeTheoryToLean[result["Environment"], "zeroPlus", "ProofStyle" -> "Tactics", "
 
 ---
 
+Record the named TypeTheory tactic of each Lean tactic. LeanLink keeps a named tactic only when it leaves the same goals as the checked step.
+
+```wl
+lean = LeanImportString["theorem addZeroOf (a b : Nat) : a = b → a + 0 = b := by
+  intro h
+  rw [Nat.add_zero, h]"];
+result = LeanTacticReplay[lean, "addZeroOf", "NamedTactics" -> True];
+Cases[result["Steps"], KeyValuePattern["Named" -> named_] :> named["Lean"] -> named["Tactics"]]
+```
+
+<!-- => {"intro h" -> {TypeTheoryTactic["Introduce", "h"]}, "rw [Nat.add_zero]" -> {TypeTheoryTactic["Rewrite", "Nat.add_zero", "LeftToRight"]}, "rw [h]" -> {TypeTheoryTactic["Rewrite", "h", "LeftToRight"]}, "]" -> {TypeTheoryTactic["Reflexivity"]}} -->
+
+The checked script is the same with and without the names.
+
+```wl
+result["Tactics"] === LeanTacticReplay[lean, "addZeroOf"]["Tactics"]
+```
+
+<!-- => True -->
+
+---
+
 Record a proof interactively in Lean. The list includes both the introduction and the simplification.
 
 ```wl
