@@ -212,7 +212,7 @@ def constantKind (ci : ConstantInfo) : String := match ci with
   | .ctorInfo _ => "constructor" | .recInfo _ => "recursor"
 
 def constantToWXF (ci : ConstantInfo) : ByteArray :=
-  let value := match ci.value? with
+  let value := match ci.value? (allowOpaque := true) with
     | some v => exprToWXF v | none => wlFunction (wlSymbol "LeanNoValue") #[]
   wlFunction (wlSymbol "LeanConstant") #[
     nameToWXF ci.name, wxfString (constantKind ci), exprToWXF ci.type, value]
@@ -369,7 +369,7 @@ partial def walkExpr (cfg : WalkCfg) (e : Expr) (gd : ExprGraphData)
     if isProjectName name && !isInternalName name && cd > 0 && !gd.expanded.contains name then
       match cfg.env.find? name with
       | some ci =>
-        match ci.value? with
+        match ci.value? (allowOpaque := true) with
         | some val =>
           let id := gd.nodes.size
           let node : ExprNode := { id, label := s!"{sn}", kind := "const", color := "#a6de7a" }
@@ -460,7 +460,7 @@ def exprGraphToDot (name : String) (gd : ExprGraphData) : String := Id.run do
 
 def classifyEdge (ci : ConstantInfo) (callee : Name) : String :=
   let inType := ci.type.getUsedConstants.contains callee
-  let inValue := match ci.value? with
+  let inValue := match ci.value? (allowOpaque := true) with
     | some v => v.getUsedConstants.contains callee
     | none => false
   if inValue && inType then "term+type"
@@ -796,7 +796,7 @@ unsafe def main (args : List String) : IO Unit := do
       match env.find? root with
       | none => IO.eprintln s!"NOT FOUND: {root}"; return none
       | some ci =>
-        match ci.value? with
+        match ci.value? (allowOpaque := true) with
         | none => IO.eprintln s!"NO VALUE: {root} (opaque/axiom)"; return none
         | some val =>
           let emptyGd : ExprGraphData := { nodes := #[], edges := #[], expanded := {} }
@@ -879,7 +879,7 @@ unsafe def main (args : List String) : IO Unit := do
       let name := root.toName
       match env.find? name with
       | some ci =>
-        match ci.value? with
+        match ci.value? (allowOpaque := true) with
         | some v =>
           let wxf := WXF.serialize (WXF.exprToWXF v walkDepth)
           stdout.write wxf

@@ -1271,4 +1271,26 @@ VerificationTest[
     TestID -> "Toolchain-NearestPin"
 ]
 
+(* ---- The graphs a Lean process makes ---- *)
+
+(* the proof of a theorem is in them, as in the graphs of a loaded environment *)
+
+VerificationTest[
+    With[{examples = PacletObject["Wolfram/LeanLink"]["AssetLocation", "Examples"]},
+        With[{graph = LeanExprGraph["id_proof", "Files" -> {examples}], loaded = LeanImport[examples]["id_proof"]["ExprGraph"]},
+            {VertexCount[graph], EdgeCount[graph]} === {VertexCount[loaded], EdgeCount[loaded]} && VertexCount[graph] > 0
+        ]
+    ],
+    True,
+    TestID -> "LeanExprGraph-HasTheProofOfATheorem"
+]
+
+VerificationTest[
+    With[{dot = LeanCallGraph["or_comm_proof", "Files" -> {PacletObject["Wolfram/LeanLink"]["AssetLocation", "Examples"]}, "RawDOT" -> True]},
+        StringContainsQ[dot, #]& /@ {"\"or_comm_proof\" -> \"Or.elim\" [label=\"term\"", "\"or_comm_proof\" -> \"Or\" [label=\"term+type\""}
+    ],
+    {True, True},
+    TestID -> "LeanCallGraph-SaysWhatTheProofOfATheoremUses"
+]
+
 EndTestSection[]
