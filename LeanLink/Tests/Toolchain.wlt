@@ -34,6 +34,49 @@ VerificationTest[
     TestID -> "Toolchain-Name"
 ]
 
+(* ---- The library ---- *)
+
+(* The library is the loaded LeanLink's own, also where PacletObject names another version, as after an update in a
+   running kernel; and without one of its own, one built against another toolchain is refused. *)
+
+libraryWith[root_String, installed_String] := Block[
+    {PacletObject, Wolfram`LeanLink`Private`$PacletRoot = root, Wolfram`LeanLink`Private`runnableShim = Identity, Wolfram`LeanLink`Private`$shimFailure = None}
+    ,
+    PacletObject["Wolfram/LeanLink"] = <|"Location" -> installed|>;
+    {Wolfram`LeanLink`Private`loadShim[], Wolfram`LeanLink`Private`$shimFailure}
+]
+
+(* a LeanLink's folder with its toolchain, and a library for this system if it has one *)
+
+fakePaclet[directory_String, toolchain_String, library_] := With[
+    {name = "libLeanLinkShim" <> Switch[$OperatingSystem, "MacOSX", ".dylib", "Windows", ".dll", _, ".so"]}
+    ,
+    CreateDirectory[FileNameJoin[{directory, "Assets"}], CreateIntermediateDirectories -> True];
+    Export[FileNameJoin[{directory, "Assets", "lean-toolchain"}], toolchain, "Text"];
+    If[ library,
+        CreateDirectory[FileNameJoin[{directory, "LibraryResources", $SystemID}], CreateIntermediateDirectories -> True];
+        CreateFile[FileNameJoin[{directory, "LibraryResources", $SystemID, name}]]
+    ];
+    directory
+]
+
+VerificationTest[
+    withTemporaryDirectory[Function[directory,
+        Module[{own, other, bare},
+            own = fakePaclet[FileNameJoin[{directory, "a", "own"}], Wolfram`LeanLink`$LeanToolchain, True];
+            other = fakePaclet[FileNameJoin[{directory, "b", "other"}], "leanprover/lean4:v0.0.0", True];
+            bare = fakePaclet[FileNameJoin[{directory, "c", "bare"}], Wolfram`LeanLink`$LeanToolchain, False];
+            {
+                StringStartsQ[First[libraryWith[own, other]], own],
+                MatchQ[libraryWith[bare, other], {$Failed, message_String /; StringContainsQ[message, "Restart the kernel"]}],
+                StringStartsQ[First[libraryWith[bare, own]], own]
+            }
+        ]
+    ]],
+    {True, True, True},
+    TestID -> "Toolchain-LibraryOfTheLoadedVersion"
+]
+
 (* ---- The programs of a project ---- *)
 
 (* elan's launcher where there is one, else the program of the toolchain the project pins *)

@@ -121,10 +121,14 @@ Begin["`Private`"];
 
 $ShimLib := Replace[loadShim[], shim_String :> ($ShimLib = shim)]
 
+(* The shim comes from the folder this code was loaded from, since it must match this code and its toolchain: after
+   PacletInstall brings a newer version into a running kernel, PacletObject names that version while the definitions
+   are still the old ones. Without a shim there, a development build's is taken, or that of the paclet PacletObject
+   names if it is built against the same toolchain. *)
+
 loadShim[] := Block[
-    {loc, pacletDir, devDir, libName, sysDir}
+    {libName, resource, development, installed}
     ,
-    (* Platform-specific library name and directory *)
     libName = Switch[ $SystemID,
         "MacOSX-ARM64" | "MacOSX-x86-64",
             "libLeanLinkShim.dylib"
@@ -135,18 +139,25 @@ loadShim[] := Block[
         _,
             "libLeanLinkShim.so"
     ];
-    sysDir = $SystemID;
-    (* Standard paclet location: LibraryResources inside paclet *)
-    pacletDir = Quiet[PacletObject["Wolfram/LeanLink"]["Location"]];
-    If[ StringQ[pacletDir],
-        loc = FileNameJoin[{pacletDir, "LibraryResources", sysDir, libName}];
-        If[FileExistsQ[loc], Return[runnableShim[loc], Block]]
+    resource = FileNameJoin[{#, "LibraryResources", $SystemID, libName}]&;
+    If[FileExistsQ[resource[$PacletRoot]], Return[runnableShim[resource[$PacletRoot]], Block]];
+    (* Native/ is a sibling of the paclet's folder *)
+    development = FileNameJoin[{DirectoryName[$PacletRoot], "Native", ".lake", "build", "lib", libName}];
+    If[FileExistsQ[development], Return[If[provisionLeanRuntime[development], development, $Failed], Block]];
+    installed = Quiet[PacletObject["Wolfram/LeanLink"]["Location"]];
+    If[ StringQ[installed] && FileExistsQ[resource[installed]] && toolchainPin[installed] === $LeanToolchain,
+        Return[runnableShim[resource[installed]], Block]
     ];
-    (* Dev fallback: Native/ is sibling of the LeanLink/ paclet dir *)
-    devDir = DirectoryName[DirectoryName[$InputFileName]];
-    loc = FileNameJoin[{DirectoryName[devDir], "Native", ".lake", "build", "lib", libName}];
-    If[FileExistsQ[loc] && provisionLeanRuntime[loc], loc, $Failed]
+    $shimFailure = If[ StringQ[installed] && FileExistsQ[resource[installed]],
+        "this kernel loaded a LeanLink built against " <> $LeanToolchain <> " from " <> $PacletRoot <> ", which has no library now, and the installed one is built against " <> ToString[toolchainPin[installed]] <> ". Restart the kernel to use the installed LeanLink.",
+        "there is no library for " <> $SystemID <> " in " <> $PacletRoot <> "."
+    ];
+    $Failed
 ]
+
+(* The toolchain a LeanLink in a folder is built against, or None *)
+
+toolchainPin[paclet_String] := With[{file = FileNameJoin[{paclet, "Assets", "lean-toolchain"}]}, If[FileExistsQ[file], StringTrim[ReadString[file]], None]]
 
 (* --- Lean runtime provisioning --------------------------------------------- *)
 
