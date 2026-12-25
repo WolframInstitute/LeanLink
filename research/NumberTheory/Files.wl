@@ -1,0 +1,36 @@
+(* the files with the theorems about TypeTheory's own functions, in the order they need each other *)
+$nativeFiles = {
+    "IntegerConversion/OrderConversion.wl",
+    "IntegerConversion/IntegerConversion.wl",
+    "NumberTheory/NaturalFunctions.wl",
+    "NumberTheory/Factorial.wl",
+    "NumberTheory/IntegerFunctions.wl",
+    "NumberTheory/JacobiSymbol.wl",
+    "IntegerConversion/RationalConversion.wl",
+    "NumberTheory/RationalFunctions.wl",
+    "NumberTheory/PrimeFactors.wl",
+    "NumberTheory/PrimeExponents.wl",
+    "NumberTheory/CountingFunctions.wl",
+    "NumberTheory/RationalRounding.wl",
+    "NumberTheory/IntegerExtensions.wl",
+    "NumberTheory/Searches.wl",
+    "NumberTheory/BitFunctions.wl",
+    "NumberTheory/IntegerCounting.wl",
+    "NumberTheory/DigitFunctions.wl",
+    "NumberTheory/MoreFunctions.wl",
+    "NumberTheory/Partitions.wl",
+    "NumberTheory/Factorizations.wl",
+    "NumberTheory/ListProducts.wl",
+    "NumberTheory/Bernoulli.wl",
+    "NumberTheory/SquareSums.wl",
+    "NumberTheory/SignedLists.wl",
+    "NumberTheory/SolutionLists.wl",
+    "NumberTheory/ContinuedFractions.wl",
+    "NumberTheory/Decompositions.wl",
+    "NumberTheory/Sequences.wl",
+    "NumberTheory/PrimitiveRoots.wl",
+    "NumberTheory/EulerNumbers.wl",
+    "NumberTheory/Kronecker.wl"
+};
+(* those whose slice needs Mathlib's modular forms, each with a Lean theorem it uses: the native layer has them where its slice has that *)
+$modularFiles = <|"NumberTheory/RamanujanTau.wl" -> "TypeTheory.discriminantCoefficient_eq"|>;

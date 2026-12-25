@@ -1,0 +1,218 @@
+Function,Type,Mathlib v4.36.0,Theorem
+Mod (Integers library),N -> N -> N,Nat.mod,modMathlib
+Mod (Integers library),Z -> Z -> Z,Int.fmod,integerModMathlib
+Quotient (Integers library),N -> N -> N,Nat.div,quotientMathlib
+Quotient (Integers library),Z -> Z -> Z,Int.fdiv,integerQuotientMathlib
+BitNot,Z -> Z,Int.lnot,bitNotMathlib
+Ceiling,Q -> Z,Int.ceil,ceilingMathlib
+ChineseRemainder,{Z} -> {N} -> N,"the least x : ℕ with x ≡ r_i [ZMOD m_i] for all i and m_i > 0, 0 if there is none",chineseRemainderMathlib
+Denominator,Q -> N,Rat.den,denominatorMathlib
+EulerE,N -> Z,"n! * coeff n (2 * (exp ℚ + evalNegHom (exp ℚ))⁻¹), an integer (eulerInteger_number)",eulerMathlib
+EvenQ,Z -> Prop,Even in Int,evenMathlib
+ExtendedGCD,"Z -> Z -> CartesianProductType[N, CartesianProductType[Z, Z]]","Int.gcd (extendedGCDFirst), and u, v with x u + y v = Int.gcd x y; Mathlib's Int.gcdA and Int.gcdB are other coefficients",extendedGCDFirst; extendedGCDBezout
+Factorial,N -> N,Nat.factorial,factorialMathlib
+Factorial2,N -> N,Nat.doubleFactorial,factorial2Mathlib
+FiniteAbelianGroupCount,N -> N,the product of Fintype.card (Nat.Partition e) over the exponents of n.factorization; no counterpart by name,abelianGroupCountMathlib
+Floor,Q -> Z,Int.floor,floorMathlib
+FractionalPart,Q -> Q,q minus that integer; Mathlib's Int.fract differs below 0,fractionalPartMathlib
+FrobeniusSolve,{N} -> N -> {{N}},the sorted list of all x with ∑ c_i x_i = b; no counterpart by name,"frobeniusSolveMathlib, for positive c"
+FromContinuedFraction,{Z} -> Q,"the last of these convergents, 0 for no terms",fromContinuedFractionMathlib
+IntegerPart,Q -> Z,"Int.tdiv of Rat.num and Rat.den, which truncates",integerPartMathlib
+JacobiSymbol,Z -> Z -> Z,"kronecker a n of Kronecker.lean, made of ZMod.χ₈, jacobiSym and a sign; Mathlib has no Kronecker symbol. For odd n also the sign and jacobiSym","jacobiMathlib; jacobiSymbolMathlib, for an odd second argument"
+KroneckerSymbol,Z -> Z -> Z,as JacobiSymbol,"kroneckerMathlib; kroneckerSymbolMathlib, for odd n"
+ModularInverse,Z -> N -> N,((a : ZMod m)⁻¹).val,"modularInverseMathlib, for a prime to m and m ≥ 1"
+MultiplicativeOrder,Z -> N -> N,orderOf (a : ZMod m),"multiplicativeOrderMathlib, for m ≥ 1"
+Numerator,Q -> Z,Rat.num,numeratorMathlib
+NumeratorDenominator,Q -> {Z},"[q.num, q.den]",numeratorDenominatorMathlib
+OddQ,Z -> Prop,Odd in Int,oddMathlib
+Prime,N -> N,Nat.nth Nat.Prime (n - 1); TypeTheory's Prime[0] is 1,"nthPrimeMathlib, for n ≥ 1"
+Round,Q -> Z,"round, except that a half goes to the even neighbour; plain round differs at 1/2",roundMathlib
+RudinShapiro,N -> Z,(-1) ^ (Nat.digits 2 (n &&& n / 2)).count 1,rudinShapiroMathlib
+StirlingS1,N -> N -> Z,(-1)^(n + k) Nat.stirlingFirst n k,stirlingS1Mathlib
+StirlingS2,N -> N -> N,Nat.stirlingSecond,stirlingS2Mathlib
+Subfactorial,N -> N,numDerangements,subfactorialMathlib
+Abs,Z -> Z,|x| in Int,integerAbsMathlib
+Abs,N -> N,the identity,absNaturalMathlib
+Abs,Q -> Q,|q| in Rat,rationalAbsMathlib
+BellB,N -> N,Nat.bell,bellMathlib
+BellB,N -> N -> N,∑ Nat.stirlingSecond n k x^k; no counterpart by name,bellPolynomialMathlib
+BernoulliB,N -> Q,bernoulli,bernoulliMathlib
+BernoulliB,N -> Q -> Q,(Polynomial.bernoulli n).eval x,bernoulliPolynomialMathlib
+Binomial,Z -> Z -> Z,"Ring.choose n k for k ≥ 0, Ring.choose n (n - k) for k ≤ n < 0, else 0",integerBinomialMathlib
+Binomial,N -> N -> N,Nat.choose,binomialMathlib
+BitAnd,Z -> Z -> Z,Int.land,integerBitAndMathlib
+BitAnd,N -> N -> N,Nat.land,bitAndMathlib
+BitClear,Z -> N -> Z,Int.ldiff x (2 ^ k),integerBitClearMathlib
+BitClear,N -> N -> N,Nat.ldiff n (2 ^ k),bitClearMathlib
+BitFlip,Z -> N -> Z,Int.xor x (2 ^ k),integerBitFlipMathlib
+BitFlip,N -> N -> N,Nat.xor n (2 ^ k),bitFlipMathlib
+BitGet,Z -> N -> N,Int.testBit as 0 or 1,integerBitGetMathlib
+BitGet,N -> N -> N,Nat.testBit as 0 or 1,bitGetMathlib
+BitLength,Z -> N,"Nat.size of n, and below 0 of -n - 1",integerBitLengthMathlib
+BitLength,N -> N,Nat.size,bitLengthMathlib
+BitOr,Z -> Z -> Z,Int.lor,integerBitOrMathlib
+BitOr,N -> N -> N,Nat.lor,bitOrMathlib
+BitSet,Z -> N -> Z,Int.lor x (2 ^ k),integerBitSetMathlib
+BitSet,N -> N -> N,Nat.lor n (2 ^ k),bitSetMathlib
+BitShiftLeft,Z -> Z,Int.shiftLeft x 1,integerBitShiftLeftOnceMathlib
+BitShiftLeft,Z -> N -> Z,Int.shiftLeft,integerBitShiftLeftMathlib
+BitShiftLeft,N -> N,Nat.shiftLeft n 1,bitShiftLeftOnceMathlib
+BitShiftLeft,N -> N -> N,Nat.shiftLeft,bitShiftLeftMathlib
+BitShiftRight,Z -> Z,Int.tdiv x 2,integerBitShiftRightOnceMathlib
+BitShiftRight,Z -> N -> Z,Int.tdiv x (2 ^ k); Int.shiftRight rounds down,integerBitShiftRightMathlib
+BitShiftRight,N -> N,Nat.shiftRight n 1,bitShiftRightOnceMathlib
+BitShiftRight,N -> N -> N,Nat.shiftRight,bitShiftRightMathlib
+BitXor,Z -> Z -> Z,Int.xor,integerBitXorMathlib
+BitXor,N -> N -> N,Nat.xor,bitXorMathlib
+CarmichaelLambda,Z -> N,ArithmeticFunction.carmichael at Int.natAbs,integerCarmichaelMathlib
+CarmichaelLambda,N -> N,ArithmeticFunction.carmichael,carmichaelMathlib
+CatalanNumber,Z -> Z,"Binomial[2x, x] - Binomial[2x, x + 1] with the integer Binomial",integerCatalanMathlib
+CatalanNumber,N -> N,catalan,catalanMathlib
+CompositeQ,Z -> Prop,2 ≤ n ∧ ¬ Nat.Prime n at Int.natAbs,integerCompositeMathlib
+CompositeQ,N -> Prop,2 ≤ n ∧ ¬ Nat.Prime n,compositeMathlib
+ContinuedFraction,Q -> {Z},"the terms of GenContFract.of |x| to the end, with the sign of x (IsContinuedFraction, by IntFractPair.stream)",continuedFractionMathlib
+ContinuedFraction,Q -> N -> {Z},the first n of these terms,continuedFractionToMathlib
+Convergents,Q -> {Q},"(GenContFract.of |x|).convs to the end, with the sign of x (IsConvergents)",convergentsMathlib
+Convergents,Q -> N -> {Q},the first n of them,convergentsToMathlib
+Convergents,{Z} -> {Q},"as for {Q}, of the integers as rationals",convergentsOfIntegerTermsMathlib
+Convergents,{Q} -> {Q},convs of the GenContFract with these terms and numerators 1,convergentsOfTermsMathlib
+CoprimeQ,Z -> Z -> Prop,IsCoprime in Int,integerCoprimeMathlib
+CoprimeQ,N -> N -> Prop,Nat.Coprime,coprimeMathlib
+DigitCount,Z -> {N},as for N at Int.natAbs,integerDigitCountsMathlib
+DigitCount,Z -> N -> {N},as for N at Int.natAbs,"integerDigitCountsInBaseMathlib, for b ≥ 2"
+DigitCount,Z -> N -> N -> N,as for N at Int.natAbs,"integerDigitCountMathlib, for b ≥ 2"
+DigitCount,N -> {N},"List.count of 1, ..., 9 and 0",digitCountsMathlib
+DigitCount,N -> N -> {N},"List.count of 1, ..., b - 1 and 0","digitCountsInBaseMathlib, for b ≥ 2"
+DigitCount,N -> N -> N -> N,List.count d of the digits,"digitCountMathlib, for b ≥ 2"
+DigitSum,Z -> N,(Nat.digits 10 n).sum at Int.natAbs,integerDigitSumMathlib
+DigitSum,Z -> N -> N,(Nat.digits b n).sum at Int.natAbs,"integerDigitSumInBaseMathlib, for b ≥ 2"
+DigitSum,Z -> N -> Z -> N,"as for N at Int.natAbs; Wolfram 15.0 gives DigitSum[-16, 2, -4] = 1, here 0","integerDigitSumOfFirstMathlib, for b ≥ 2"
+DigitSum,N -> N,(Nat.digits 10 n).sum,digitSumMathlib
+DigitSum,N -> N -> N,(Nat.digits b n).sum,"digitSumInBaseMathlib, for b ≥ 2"
+DigitSum,N -> N -> Z -> N,the sum of the first k or last -k of Nat.digits,"digitSumOfFirstMathlib, for b ≥ 2"
+Divisible,Z -> Z -> Prop,y ∣ x in Int,integerDivisibleMathlib
+Divisible,N -> N -> Prop,b ∣ a in Nat,divisibleMathlib
+Divisors,Z -> {N},(Nat.divisors n).sort at Int.natAbs,integerDivisorsMathlib
+Divisors,N -> {N},(Nat.divisors n).sort; [] at 0,divisorsMathlib
+DivisorSigma,N -> Z -> N,ArithmeticFunction.sigma at Int.natAbs,integerDivisorSigmaMathlib
+DivisorSigma,N -> N -> N,ArithmeticFunction.sigma,divisorSigmaMathlib
+DivisorSum,N -> (N -> Z) -> Z,"∑ d ∈ Nat.divisors n, f d",integerDivisorSumMathlib
+DivisorSum,N -> (N -> N) -> N,"∑ d ∈ Nat.divisors n, f d",divisorSumMathlib
+EulerPhi,Z -> N,Nat.totient at Int.natAbs,integerEulerPhiMathlib
+EulerPhi,N -> N,Nat.totient,eulerPhiMathlib
+FactorialPower,Z -> N -> Z,(descPochhammer ℤ k).eval x,integerFactorialPowerMathlib
+FactorialPower,Z -> N -> Z -> Z,"∏ j ∈ Finset.range k, (x - j h); Wolfram's FactorialPower[0, 0, 0] is Indeterminate, here 1",factorialPowerOfStepMathlib
+FactorialPower,N -> N -> N,Nat.descFactorial,factorialPowerMathlib
+FactorialPower,Q -> Z -> Q,the same with step 1,rationalFactorialPowerMathlib
+FactorialPower,Q -> Z -> Q -> Q,"the product of x - i h over i in Finset.range k, and the inverse of such a product for k < 0; no counterpart by name",rationalFactorialPowerOfStepMathlib
+FactorInteger,Z -> {{Z}},"as for N at Int.natAbs, after [-1, 1] for x < 0; [[-1, 1]] at -1",integerFactorIntegerMathlib
+FactorInteger,N -> {{N}},"[p, n.factorization p] for p in n.primeFactors in order; [[n, 1]] for n ≤ 1",factorIntegerMathlib
+FareySequence,N -> {Q},the sorted list of all q with 0 ≤ q ≤ 1 and q.den ≤ n,"fareySequenceMathlib, for n ≥ 1"
+FareySequence,N -> N -> Q,its k-th member from 1 and 0 if there is none,"fareyNumberMathlib, for n ≥ 1"
+Fibonacci,Z -> Z,Int.fib,integerFibonacciMathlib
+Fibonacci,N -> N,Nat.fib,fibonacciMathlib
+Fibonacci,N -> N -> N,the recurrence x F (n + 1) + F n from 0 and 1; no counterpart by name,fibonacciPolynomialMathlib
+FromDigits,{Z} -> Z,List.foldl (10 v + d) 0; Nat.ofDigits on natural digits,integerFromDigitsMathlib
+FromDigits,{Z} -> N -> Z,List.foldl (v b + d) 0; Nat.ofDigits on natural digits,integerFromDigitsInBaseMathlib
+FromDigits,{N} -> N,Nat.ofDigits 10 l.reverse,fromDigitsMathlib
+FromDigits,{N} -> N -> N,Nat.ofDigits b l.reverse,fromDigitsInBaseMathlib
+GCD,Z -> Z -> N,Int.gcd,integerGCDMathlib
+GCD,N -> N -> N,Nat.gcd,gcdMathlib
+HarmonicNumber,N -> Q,harmonic,harmonicMathlib
+HarmonicNumber,N -> N -> Q,the finite sum of 1/i^r; no counterpart by name,harmonicOfOrderMathlib
+Hyperfactorial,Z -> Z,"∏ k ∈ Finset.Icc 1 n, k ^ k, and below 0 ∏ k ∈ Finset.Icc 1 (-n - 1), (-k) ^ k",integerHyperfactorialMathlib
+Hyperfactorial,N -> N,"∏ k ∈ Finset.Icc 1 n, k ^ k",hyperfactorialMathlib
+IntegerDigits,Z -> {N},(Nat.digits 10 n).reverse at Int.natAbs,integerDigitsMathlib
+IntegerDigits,Z -> N -> {N},(Nat.digits b n).reverse at Int.natAbs,"integerDigitsInBaseMathlib, for b ≥ 2"
+IntegerDigits,Z -> N -> N -> {N},"the lowest l of Nat.digits b n, reversed, at Int.natAbs","integerDigitsPaddedMathlib, for b ≥ 2"
+IntegerDigits,N -> {N},"(Nat.digits 10 n).reverse, [0] at 0",digitsMathlib
+IntegerDigits,N -> N -> {N},"(Nat.digits b n).reverse, [0] at 0","digitsInBaseMathlib, for b ≥ 2"
+IntegerDigits,N -> N -> N -> {N},"the lowest l of Nat.digits b n, reversed","digitsPaddedMathlib, for b ≥ 2"
+IntegerExponent,Z -> N -> N,multiplicity b n at Int.natAbs,"integerExponentOfIntegerMathlib, for n ≠ 0 and b ≥ 2"
+IntegerExponent,N -> N -> N,multiplicity,"integerExponentMathlib, for n >= 1 and a base of 2 or more"
+IntegerLength,Z -> N -> N,(Nat.digits b n).length at Int.natAbs,"integerLengthOfIntegerMathlib, for b ≥ 2"
+IntegerLength,N -> N -> N,length of Nat.digits,"integerLengthMathlib, for a base of 2 or more"
+IntegerPartitions,Z -> {{N}},"as for N, [] below 0",partitionsOfIntegerMathlib
+IntegerPartitions,Z -> N -> {{N}},"as for N, [] below 0",partitionsOfIntegerAtMostMathlib
+IntegerPartitions,N -> {{N}},"all p.parts.sort for p : Nat.Partition n, from the greatest list down",integerPartitionsMathlib
+IntegerPartitions,N -> N -> {{N}},those of them with at most k parts,integerPartitionsAtMostMathlib
+IntegerReverse,Z -> N,as for N at Int.natAbs,integerReverseMathlib
+IntegerReverse,Z -> N -> N,as for N at Int.natAbs,"integerReverseInBaseMathlib, for b ≥ 2"
+IntegerReverse,Z -> N -> N -> N,as for N at Int.natAbs,"integerReversePaddedMathlib, for b ≥ 2"
+IntegerReverse,N -> N,Nat.ofDigits 10 (Nat.digits 10 n).reverse,reverseMathlib
+IntegerReverse,N -> N -> N,Nat.ofDigits b (Nat.digits b n).reverse,"reverseInBaseMathlib, for b ≥ 2"
+IntegerReverse,N -> N -> N -> N,Nat.ofDigits b of the padded digits,"reversePaddedMathlib, for b ≥ 2"
+LCM,Z -> Z -> N,Int.lcm,integerLCMMathlib
+LCM,N -> N -> N,Nat.lcm,lcmMathlib
+LiouvilleLambda,Z -> Z,ArithmeticFunction.liouville at Int.natAbs,"integerLiouvilleMathlib, for x != 0 only"
+LiouvilleLambda,N -> Z,ArithmeticFunction.liouville,"liouvilleMathlib, for n >= 1 only: at 0 Mathlib has 0 and TypeTheory 1"
+LucasL,Z -> Z,2 Int.fib (x + 1) - Int.fib x; no counterpart by name,integerLucasMathlib
+LucasL,N -> N,2 Nat.fib (n + 1) - Nat.fib n; no counterpart by name,lucasMathlib
+LucasL,N -> N -> N,the recurrence x L (n + 1) + L n from 2 and x; no counterpart by name,lucasPolynomialMathlib
+MersennePrimeExponentQ,Z -> Prop,Nat.Prime (2 ^ n - 1) at Int.toNat,integerMersenneMathlib
+MersennePrimeExponentQ,N -> Prop,Nat.Prime (2 ^ n - 1),mersenneMathlib
+MoebiusMu,Z -> Z,ArithmeticFunction.moebius at Int.natAbs,integerMoebiusMathlib
+MoebiusMu,N -> Z,ArithmeticFunction.moebius,moebiusMathlib
+Multinomial,Z... -> Z,the product of generalized binomials of Ring.choose; Nat.multinomial on N,integerMultinomialMathlib
+Multinomial,N... -> N,Nat.multinomial,multinomialMathlib
+NextPrime,Z -> Z,IsLeast of the Prime integers above x,integerNextPrimeMathlib
+NextPrime,Z -> Z -> Z,"the least prime above or the greatest below, |k| times; Wolfram gives no value at k = 0 unless x is prime",integerNextPrimeByCountMathlib
+NextPrime,N -> N,Nat.nth Nat.Prime (Nat.primeCounting n),nextPrimeMathlib
+NextPrime,N -> N -> N,Nat.nth Nat.Prime (Nat.primeCounting n + k - 1),"nextPrimeByCountMathlib, for k ≥ 1"
+NumberCompose,{Z} -> {Z} -> Z,as for N; no counterpart by name,integerNumberComposeMathlib
+NumberCompose,{N} -> {N} -> N,"the sum of products of coefficients and units, aligned at the end; no counterpart by name",numberComposeMathlib
+NumberDecompose,Z -> {N} -> {Q},"as for N, negated for negative x",integerDecomposeMathlib
+NumberDecompose,N -> {N} -> {Q},"floor quotients by the units in turn, and rest / unit for the last; they add up to n for nonzero units (decomposed_sum); no counterpart by name",naturalDecomposeMathlib
+NumberDecompose,Q -> {Q} -> {Q},"as for N, negated for negative x",rationalDecomposeMathlib
+NumberDigit,Z -> N -> N,(Nat.digits 10 n).getD k 0 at Int.natAbs,integerDigitMathlib
+NumberDigit,Z -> N -> N -> N,(Nat.digits b n).getD k 0 at Int.natAbs,"integerDigitInBaseMathlib, for b ≥ 2"
+NumberDigit,N -> N -> N,(Nat.digits 10 n).getD k 0,digitMathlib
+NumberDigit,N -> N -> N -> N,(Nat.digits b n).getD k 0,"digitInBaseMathlib, for b ≥ 2"
+NumberExpand,Z -> {Z},"as for N at Int.natAbs, with the sign of x",integerNumberExpandMathlib
+NumberExpand,Z -> N -> {Z},"as for N at Int.natAbs, with the sign of x","integerNumberExpandInBaseMathlib, for b ≥ 2"
+NumberExpand,Z -> N -> N -> {Z},"as for N at Int.natAbs, with the sign of x","integerNumberExpandPaddedMathlib, for b ≥ 2"
+NumberExpand,N -> {N},"each digit of n in base 10 times its power of 10, from the first; no counterpart by name",numberExpandMathlib
+NumberExpand,N -> N -> {N},the same in base b,"numberExpandInBaseMathlib, for b ≥ 2"
+NumberExpand,N -> N -> N -> {N},"the first l - 1 of these terms, then the rest as n % b ^ i","numberExpandPaddedMathlib, for b ≥ 2"
+NumberExpand,Q -> {Q},"the multiple of 10 ^ (e - 1 - i) below |x| less that of 10 ^ (e - i), and all the rest last, where ⌊|x|⌋ has e digits; no counterpart by name",rationalExpandMathlib
+NumberExpand,Q -> N -> {Q},the same in base b,"rationalExpandInBaseMathlib, for b ≥ 2"
+NumberExpand,Q -> N -> N -> {Q},the same with l numbers,"rationalExpandPaddedMathlib, for b ≥ 2"
+PartitionsP,Z -> N,"as for N, 0 below 0",integerPartitionsPMathlib
+PartitionsP,N -> N,Fintype.card (Nat.Partition n),partitionsPMathlib
+PartitionsQ,Z -> N,"as for N, 0 below 0",integerPartitionsQMathlib
+PartitionsQ,N -> N,card of Nat.Partition.distincts n,partitionsQMathlib
+PerfectNumberQ,Z -> Prop,Nat.Perfect at Int.toNat,integerPerfectMathlib
+PerfectNumberQ,N -> Prop,Nat.Perfect,perfectMathlib
+PolygonalNumber,Z -> Z,n (n + 1) / 2; no counterpart by name,triangularMathlib
+PolygonalNumber,Z -> Z -> Z,((r - 2) n^2 - (r - 4) n) / 2; no counterpart by name,polygonalMathlib
+PowerMod,Z -> N -> Z -> Z,Int.fmod (x ^ n) y,integerPowerModMathlib
+PowerMod,N -> N -> N -> N,a ^ n % m,powerModMathlib
+PowersRepresentations,Z -> N -> N -> {{N}},the same for an integer n,"powersOfIntegerMathlib, for k ≥ 1 and p ≥ 1; powersOfIntegerNone, for k = 0: the list is []"
+PowersRepresentations,N -> N -> N -> {{N}},the sorted list of all ascending lists of k numbers whose p-th powers add up to n,"powersRepresentationsMathlib, for k ≥ 1 and p ≥ 1; powersRepresentationsNone, for k = 0: the list is []"
+PrimeNu,Z -> N,ArithmeticFunction.cardDistinctFactors at Int.natAbs,integerPrimeNuMathlib
+PrimeNu,N -> N,ArithmeticFunction.cardDistinctFactors,primeNuMathlib
+PrimeOmega,Z -> N,ArithmeticFunction.cardFactors at Int.natAbs,integerPrimeOmegaMathlib
+PrimeOmega,N -> N,ArithmeticFunction.cardFactors,primeOmegaMathlib
+PrimePi,Z -> N,Nat.primeCounting at Int.toNat,integerPrimePiMathlib
+PrimePi,N -> N,Nat.primeCounting,primePiMathlib
+PrimePowerQ,Z -> Prop,IsPrimePow at Int.natAbs,integerPrimePowerMathlib
+PrimePowerQ,N -> Prop,IsPrimePow,primePowerMathlib
+PrimeQ,Z -> Prop,Prime in Int,integerPrimeMathlib
+PrimeQ,N -> Prop,Nat.Prime,primeMathlib
+PrimitiveRoot,N -> N,"for n ≥ 1, a g < n with orderOf (g : ZMod n) = Nat.totient n if there is one, else 0 (RootOrZero, primitiveRoot_spec)","primitiveRootIsRoot, for n ≥ 1"
+PrimitiveRoot,N -> N -> N,the least g with k ≤ g < n and orderOf (g : ZMod n) = Nat.totient n and 0 if there is none,"primitiveRootFromMathlib, for n ≥ 1"
+PrimitiveRootList,Z -> {N},"as for N, at Int.natAbs",integerPrimitiveRootListMathlib
+PrimitiveRootList,N -> {N},"the g with 1 ≤ g < n, in order, with IsPrimitiveRoot (g : ZMod n) (Nat.totient n)",primitiveRootListMathlib
+QuotientRemainder,Z -> Z -> {Z},"[Int.fdiv x y, Int.fmod x y]",integerQuotientRemainderMathlib
+QuotientRemainder,N -> N -> {N},"[m / n, m % n]",quotientRemainderMathlib
+RamanujanTau,Z -> Z,"as for N, 0 below 0",integerRamanujanTauMathlib
+RamanujanTau,N -> Z,"(qExpansion 1 ModularForm.discriminant).coeff n, an integer (discriminantCoefficient_spec)",ramanujanTauMathlib
+Sign,Z -> Z,Int.sign,integerSignMathlib
+Sign,N -> N,Int.sign,naturalSignMathlib
+Sign,Q -> Z,SignType.sign as an integer,rationalSignMathlib
+SquareFreeQ,Z -> Prop,Squarefree in Int,integerSquareFreeMathlib
+SquareFreeQ,N -> Prop,Squarefree in Nat,squareFreeMathlib
+SquaresR,N -> Z -> N,the same for an integer n,integerSquaresRMathlib
+SquaresR,N -> N -> N,"Nat.card of the x : Fin d → ℤ with ∑ i, x i ^ 2 = n; 0 at d = 0",squaresRMathlib
+ThueMorse,Z -> N,as for N at Int.natAbs,integerThueMorseMathlib
+ThueMorse,N -> N,(Nat.digits 2 n).count 1 % 2,thueMorseMathlib
