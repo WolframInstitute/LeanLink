@@ -24,7 +24,7 @@ wolframscript -f build_docs.wls
 ```
 
 `build_docs.wls` auto-discovers every `docs/paclet/en/**/*.md` whose frontmatter names a
-page template, so a new page builds with no wiring. It uses PacletPage 0.3.113,
+page template, so a new page builds with no wiring. It uses PacletPage 0.4.4,
 installed or in a checkout named by `PACLETPAGE_DIR` (see
 [`pacletpage.wl`](../../../pacletpage.wl)). The `<!-- => ... -->` hint
 after a cell is **author-facing only** - MTN strips HTML comments before

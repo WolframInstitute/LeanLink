@@ -28,7 +28,7 @@ $siteAccount = "wolframinstitute@wolframinstitute.org"
    starts with a clean context. Keep the converter version fixed so local
    builds and the published documentation give the same outputs. *)
 
-$pacletPageVersion = "0.3.113"
+$pacletPageVersion = "0.4.4"
 
 $pacletPageResource = "https://www.wolframcloud.com/obj/wolframinstitute/DeployedResources/Paclet/WolframInstitute/PacletPage"
 

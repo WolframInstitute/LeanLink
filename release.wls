@@ -7,6 +7,9 @@
 
        https://www.wolframcloud.com/obj/wolframinstitute/LeanLink
 
+   Each version's site and archive stay in LeanLinkVersions/<version> beside it,
+   with a menu of the versions on the site.
+
    Publishing needs a kernel connected as $siteAccount (see pacletpage.wl).
    WOLFRAM_ID / WOLFRAM_PASSWORD connect it explicitly, as for submit.wls;
    otherwise the cached login is used, and the script stops before building
@@ -49,6 +52,7 @@ result = PublishPacletPage[
     "LeanLink",
     "Build" -> False,
     "DryRun" -> dryRun,
+    "VersionHistory" -> True,
     "Account" -> $siteAccount,
     "ResourceOptions" -> If[MemberQ[$ScriptCommandLine, "--republish"], Append[$resourceOptions, "Republish" -> True], $resourceOptions],
     "SiteOptions" -> $siteOptions
