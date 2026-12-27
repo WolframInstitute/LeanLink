@@ -258,6 +258,61 @@ VerificationTest[readinessFixture[{"Delete", "mathlib/.lake/packages/mathlib/.la
 
 VerificationTest[readinessFixture[{"Delete", Wolfram`LeanLink`Private`leanProgram["toolchain/bin", "lean"]}], False, TestID -> "Mathlib-MissingToolchainIsNotReady"]
 
+(* A checkout of Mathlib itself, built where it is, at commit, on a branch or not, for a toolchain; without the file named *)
+
+checkoutFixture[head_, files_Association : <||>, toolchain_ : Wolfram`LeanLink`$LeanToolchain, delete_ : None] := withTemporaryDirectory[Function[temporary,
+    Module[{directory = FileNameJoin[{temporary, "mathlib4"}], tools = FileNameJoin[{temporary, "toolchain"}], write},
+        write[file_, text_] := (Quiet[CreateDirectory[DirectoryName[file], CreateIntermediateDirectories -> True]]; Export[file, text, "Text"]);
+        KeyValueMap[
+            write[FileNameJoin[{directory, #1}], #2]&,
+            Join[<|".git/HEAD" -> head, "Mathlib.lean" -> "", "lakefile.lean" -> "", "lean-toolchain" -> toolchain <> "\n", ".lake/build/lib/lean/Mathlib.olean" -> ""|>, files]
+        ];
+        write[Wolfram`LeanLink`Private`leanProgram[FileNameJoin[{tools, "bin"}], "lean"], ""];
+        If[StringQ[delete], DeleteFile[FileNameJoin[{directory, delete}]]];
+        Block[{Wolfram`LeanLink`Private`leanToolchainPath = (tools&), Wolfram`LeanLink`Private`mathlibOtherVersions = ({}&), RunProcess = (Throw["Unexpected process"]&)},
+            {MathlibInstallation["Directory" -> directory]["Status"], InstallMathlib["Directory" -> directory] === File[directory]}
+        ]
+    ]
+]]
+
+$other = StringRepeat["0", 40]
+
+VerificationTest[checkoutFixture[$pin["rev"]], {"Ready", True}, TestID -> "Mathlib-CheckoutIsReady"]
+
+VerificationTest[
+    {
+        checkoutFixture["ref: refs/heads/work", <|".git/refs/heads/work" -> $pin["rev"]|>],
+        checkoutFixture["ref: refs/heads/work", <|".git/packed-refs" -> "# pack-refs with: peeled\n" <> $other <> " refs/heads/main\n" <> $pin["rev"] <> " refs/heads/work\n"|>]
+    },
+    {{"Ready", True}, {"Ready", True}},
+    TestID -> "Mathlib-CheckoutOnABranch"
+]
+
+VerificationTest[
+    withTemporaryDirectory[Function[temporary,
+        Module[{write},
+            write[file_, text_] := With[{path = FileNameJoin[{temporary, file}]}, Quiet[CreateDirectory[DirectoryName[path], CreateIntermediateDirectories -> True]]; Export[path, text, "Text"]];
+            KeyValueMap[write, <|"tree/.git" -> "gitdir: ../main/.git/worktrees/tree", "main/.git/worktrees/tree/HEAD" -> "ref: refs/heads/work", "main/.git/worktrees/tree/commondir" -> "../..", "main/.git/refs/heads/work" -> $other|>];
+            Wolfram`LeanLink`Private`gitCommit[FileNameJoin[{temporary, "tree"}]]
+        ]
+    ]],
+    $other,
+    TestID -> "Mathlib-CheckoutInALinkedWorktree"
+]
+
+(* another commit, another toolchain or no build: not ready, and InstallMathlib leaves it alone *)
+
+VerificationTest[
+    {
+        checkoutFixture[$other],
+        checkoutFixture["ref: refs/heads/gone"],
+        checkoutFixture[$pin["rev"], <||>, "leanprover/lean4:v4.0.0"],
+        checkoutFixture[$pin["rev"], <||>, Wolfram`LeanLink`$LeanToolchain, ".lake/build/lib/lean/Mathlib.olean"]
+    },
+    ConstantArray[{"Needs setup", False}, 4],
+    TestID -> "Mathlib-OtherCheckoutIsNotReady"
+]
+
 (* ---- Git and curl ---- *)
 
 VerificationTest[

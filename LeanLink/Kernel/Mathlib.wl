@@ -139,12 +139,54 @@ mathlibRequireTool[name_String] := With[{path = mathlibExecutable[name]},
 
 (* Ready: InstallMathlib's record, written once lake build Mathlib has checked every module, names the paclet's toolchain
    and Mathlib project; Mathlib's build is in place; and so is the toolchain. These are file checks: no process starts.
-   Lake checks the packages' commits whenever InstallMathlib runs it. *)
+   Lake checks the packages' commits whenever InstallMathlib runs it. A built checkout of Mathlib itself is ready too. *)
 
-mathlibInstallationReadyQ[directory_String] := With[{stamp = FileNameJoin[{directory, $mathlibStamp}]},
+mathlibInstallationReadyQ[directory_String] := mathlibProjectReadyQ[directory] || mathlibCheckoutReadyQ[directory]
+
+mathlibProjectReadyQ[directory_String] := With[{stamp = FileNameJoin[{directory, $mathlibStamp}]},
     And[
         AllTrue[{stamp, FileNameJoin[{lakeBuildLib[mathlibPackageDirectory[directory]], "Mathlib.olean"}], toolchainProgram["lean"]}, FileExistsQ],
         Quiet[Check[Import[stamp, "RawJSON"] === mathlibRecord[], False]]
+    ]
+]
+
+(* A checkout of Mathlib, built where it is: at the pinned commit and toolchain, with its Mathlib.olean. InstallMathlib
+   has no record of one, so whether its files were changed, or every module was built, is not known here. *)
+
+mathlibCheckoutReadyQ[directory_String] := And[
+    AllTrue[{FileNameJoin[{directory, "Mathlib.lean"}], FileNameJoin[{lakeBuildLib[directory], "Mathlib.olean"}], toolchainProgram["lean"]}, FileExistsQ],
+    toolchainFilePin[directory] === $LeanToolchain,
+    gitCommit[directory] === mathlibPin[]["rev"]
+]
+
+toolchainFilePin[directory_String] := trimmedFile[FileNameJoin[{directory, "lean-toolchain"}]]
+
+trimmedFile[file_String] := If[FileExistsQ[file] && ! DirectoryQ[file], Quiet[Check[StringTrim[ReadString[file]], None]], None]
+
+(* The commit a checkout is at, read from its files, or None. HEAD holds the commit, or names a branch, whose commit is
+   in a file of its own or in packed-refs. A linked worktree's .git is a file that names its Git directory, and that
+   directory's commondir names the one with the branches. *)
+
+gitCommit[directory_String] := Block[{git = gitDirectory[directory], common},
+    If[git === None, Return[None, Block]];
+    common = Replace[trimmedFile[FileNameJoin[{git, "commondir"}]], {path_String :> pathFrom[git, path], None -> git}];
+    Replace[
+        trimmedFile[FileNameJoin[{git, "HEAD"}]],
+        head_String /; StringStartsQ[head, "ref:"] :> branchCommit[common, StringTrim[StringDrop[head, 4]]]
+    ]
+]
+
+gitDirectory[directory_String] := With[{git = FileNameJoin[{directory, ".git"}]},
+    If[DirectoryQ[git], git, Replace[trimmedFile[git], {text_String /; StringStartsQ[text, "gitdir:"] :> pathFrom[directory, StringTrim[StringDrop[text, 7]]], _ -> None}]]
+]
+
+pathFrom[directory_String, path_String] := If[StringStartsQ[path, "/" | "\\" | (LetterCharacter ~~ ":")], path, FileNameJoin[{directory, path}]]
+
+branchCommit[git_String, branch_String] := Replace[
+    trimmedFile[FileNameJoin[{git, branch}]],
+    None :> Replace[
+        trimmedFile[FileNameJoin[{git, "packed-refs"}]],
+        text_String :> First[Cases[StringSplit[StringSplit[text, "\n"]], {commit_, branch} :> commit], None]
     ]
 ]
 
