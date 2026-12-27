@@ -111,6 +111,30 @@ VerificationTest[
     TestID -> "Named-tactics-need-the-refinement-method"
 ]
 
+(* the named tactics are in the theorem's annotation, not in the proof's own refinements; any other difference between the
+   two is still refused *)
+
+VerificationTest[
+    Map[Function[name, LeanTacticTrace[$namesNamed["Environment"], name]["Steps"] === $namesNamed["Proofs"][name]["Steps"]], $namesTheorems]
+    ,
+    ConstantArray[True, Length[$namesTheorems]]
+    ,
+    TestID -> "The-trace-of-a-checked-theorem-keeps-its-named-tactics"
+]
+
+VerificationTest[
+    With[{record = Wolfram`LeanLink`Private`replayRecord[$namesNamed["Environment"], "introExact"]},
+        Map[
+            Function[steps, Replace[Wolfram`LeanLink`Private`proofTraceData[record["Tactics"], Append[record["Annotation"]["LeanLink"], "Steps" -> steps]], {f_Failure :> f[[1]], _Association -> "Read"}]],
+            With[{steps = record["Annotation"]["LeanLink"]["Steps"]}, {steps, Most[steps], MapAt["other"&, steps, {1, "Source"}], "none"}]
+        ]
+    ]
+    ,
+    {"Read", "TacticMetadata", "TacticMetadata", "TacticMetadata"}
+    ,
+    TestID -> "A-trace-whose-steps-differ-otherwise-is-refused"
+]
+
 LeanFreeEnvironment[$namesLean]
 
 EndTestSection[]

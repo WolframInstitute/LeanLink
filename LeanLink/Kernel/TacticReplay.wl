@@ -1203,7 +1203,9 @@ proofTraceData[held_, saved_ : None] := catchBridgeFailure @ Block[{names, origi
         checkArchivedLinks[record, names];
         If[! MemberQ[Lookup[linked, "Id"], root["root"]], bridgeFailure["TacticMetadata", "The initial goal is missing from this proof.", {}]];
         If[ AssociationQ[saved],
-            If[! AllTrue[Keys[record], saved[#] === record[#]&], bridgeFailure["TacticMetadata", "The theorem annotation and the recorded refinements disagree.", {}]];
+            (* "NamedTactics" -> True adds a "Named" entry to the annotation's steps only: LeanTacticReplay verified it
+               when it recorded the proof, whose refinements do not hold it, so it is not compared here *)
+            If[! MatchQ[saved["Steps"], {___Association}] || ! AllTrue[Keys[record], If[# === "Steps", KeyDrop[saved[#], "Named"], saved[#]] === record[#]&], bridgeFailure["TacticMetadata", "The theorem annotation and the recorded refinements disagree.", {}]];
             Return[Join[common, annotation], Block]
         ];
         Return[Join[common, record], Block]
