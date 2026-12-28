@@ -16,6 +16,7 @@
 #
 #     sh pod_release.sh sync                  HEAD's committed files and LeanLink/LibraryResources to tree/
 #     sh pod_release.sh setup                 git, PacletPage, TypeTheory, the Lean toolchain and Mathlib
+#     sh pod_release.sh test                  every file in LeanLink/Tests, with no network
 #     sh pod_release.sh docs                  build_docs.wls --per-page
 #     sh pod_release.sh dry-run               release.wls --dry-run
 #     sh pod_release.sh release <env file>    release.wls as wolframinstitute: the resource and the site
@@ -26,12 +27,12 @@
 # default; its slot 0 is the dev lanes') or wl-build12's slot 0 (its slot 1 is the lander's), LEANLINK_POD=wl-build12.
 # Each pod keeps its own ~/LeanLink-release, so a release stays on one pod from docs to submit (release and submit
 # publish what docs and dry-run built there); a pod without the folder needs sync and setup first (about 5 minutes,
-# 11 GB), and its documentation cache starts empty. Tell DevOps when a step starts and ends. setup, docs and dry-run
+# 11 GB), and its documentation cache starts empty. Tell DevOps when a step starts and ends. setup, test, docs and dry-run
 # need no account; release and submit run one at a time, one run per account across both slots, with DevOps told
 # first. Their env file is on the Mac and holds the
 # line WOLFRAM_PASSWORD=<the account's password>, as the wolfram-cloud-account skill's env-password.wls writes it:
 # w15-slots.sh copies it to the pod only once the slot is held, w15 mounts it read-only and deletes it, and every
-# line of the run's output is redacted of it. Caps: 13 GB, 18000 s at most, the bridge network.
+# line of the run's output is redacted of it. Caps: 13 GB, 18000 s at most, the bridge network (none for test).
 #
 #     sh pod_release.sh inside <step>          what the container runs, with W15_SH=1
 #
@@ -103,6 +104,25 @@ EOF
 	wolframscript -file /tmp/setup.wl
 }
 
+# Every test file, one at a time, each in a fresh kernel, on a copy of the tree in the container: the tests build Native, and
+# /work/tree stays as sync left it. The container has no network. It fails unless every file ran and passed; results and logs are in logs/test-<commit>-<time>/
+step_test() {
+	copy=/tmp/test-tree results=/work/logs/test-$(cat /work/tree/.commit)-$(date -u +%Y%m%dT%H%M%SZ)
+	mkdir -p "$copy" "$results" && tar -C /work/tree --exclude=./LeanLink/build --exclude=./LeanLink/Documentation -cf - . | tar -C "$copy" -xf - || return 1
+	(cd "$copy/Native" && lean --version && lake build LeanLink) || return 1
+	count=0 bad=0
+	for file in "$copy"/LeanLink/Tests/*.wlt; do
+		name=$(basename "$file") start=$(date +%s) code=0
+		count=$((count + 1))
+		timeout -k 10 1200 wolframscript -file "$copy/run_tests.wls" "$name" > "$results/$name.log" 2>&1 < /dev/null || code=$?
+		passed=$(grep -m1 -oE '[0-9]+/[0-9]+ passed' "$results/$name.log" | cut -d' ' -f1)
+		printf '%s\t%s\t%s\t%s\n' "$name" "$code" "$(($(date +%s) - start))" "$passed" | tee -a "$results/results.tsv"
+		if [ "$code" -ne 0 ] || [ -z "$passed" ]; then bad=$((bad + 1)); tail -40 "$results/$name.log"; fi
+	done
+	echo "test: $count files, $bad failed"
+	[ "$count" -gt 0 ] && [ "$bad" -eq 0 ]
+}
+
 step_docs() {
 	wolframscript -code 'Print["Wolfram/Parser: ", StringRiffle[#["Version"] & /@ PacletFind["Wolfram/Parser"], ", "] /. "" -> "none (run setup)"]' || return 1
 	cd /work/tree && wolframscript -file build_docs.wls --per-page
@@ -121,7 +141,7 @@ inside() {
 	log=/work/logs/$1-$(date -u +%Y%m%dT%H%M%SZ).log
 	echo "== $1 at $(date -u +%H:%M:%SZ), tree $(cat /work/tree/.commit 2> /dev/null), log logs/$(basename "$log")"
 	case "$1" in
-		setup | docs | dry-run) ;;
+		setup | test | docs | dry-run) ;;
 		# the password is read here, before the pipe, so that redact, a process of its own, has it too
 		release | submit) secret_password || return 1 ;;
 		*) echo "pod_release: no step $1"; return 2 ;;
@@ -141,8 +161,9 @@ group_file=/tmp/pod_release-LeanLink-$pod.pgid
 
 # A step in the container on held slots of the pod: <step> <slots> <timeout> [env file]
 on_pod() {
+	network=bridge; [ "$1" != test ] || network=none
 	floor="disk=\$(df -B1 --output=avail / | tail -1); memory=\$(awk '/^MemAvailable/ {print \$2 * 1024}' /proc/meminfo); echo \"free as the slot is taken: disk \$disk, memory \$memory bytes\"; [ \$((disk >> 30)) -ge ${LEANLINK_MIN_DISK:-0} ] && [ \$((memory >> 30)) -ge ${LEANLINK_MIN_MEMORY:-0} ] || { echo 'pod_release: below the floor, not started'; exit 3; }"
-	command="$floor; cd ~/$dir && ${LEANLINK_IMAGE:+W15_IMAGE=$LEANLINK_IMAGE }${LEANLINK_NICE:+W15_ENV=LEANLINK_NICE=$LEANLINK_NICE }W15_SH=1 W15_MEM=13g W15_TIMEOUT=$3 W15_NETWORK=bridge ~/bin/w15 tree/pod_release.sh inside $1"
+	command="$floor; cd ~/$dir && ${LEANLINK_IMAGE:+W15_IMAGE=$LEANLINK_IMAGE }${LEANLINK_NICE:+W15_ENV=LEANLINK_NICE=$LEANLINK_NICE }W15_SH=1 W15_MEM=13g W15_TIMEOUT=$3 W15_NETWORK=$network ~/bin/w15 tree/pod_release.sh inside $1"
 	if [ -f "$group_file" ] && kill -0 -- "-$(cat "$group_file")" 2> /dev/null; then
 		echo "pod_release: a run is queued or running (process group $(cat "$group_file")); sh pod_release.sh stop ends it"
 		exit 2
@@ -226,10 +247,11 @@ case "${1:-}" in
 	inside) shift; inside "$@" ;;
 	sync) sync_tree ;;
 	setup) on_pod setup "$slots" 18000 ;;
+	test) on_pod test "$slots" 7200 ;;
 	docs) on_pod docs "$slots" 18000 ;;
 	dry-run) on_pod dry-run "$slots" 3600 ;;
 	release) on_pod release "$slots" 7200 "${2:?usage: pod_release.sh release <env file>}" ;;
 	submit) on_pod submit "$slots" 3600 "${2:?usage: pod_release.sh submit <env file>}" ;;
 	stop) stop_run ;;
-	*) sed -n '2,37p' "$0"; exit 2 ;;
+	*) sed -n '2,38p' "$0"; exit 2 ;;
 esac
