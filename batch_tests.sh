@@ -12,17 +12,18 @@
 #
 # LEANLINK_BATCH_CLASS (Memory16x128), LEANLINK_BATCH_MINUTES (20, the job's limit), LEANLINK_BATCH_FILE_SECONDS (600),
 # LEANLINK_BATCH_PARALLEL (the machine's processors), LEANLINK_BATCH_ACCOUNT (wolframinstitute),
-# LEANLINK_BATCH_TYPETHEORY (0.101.0; also 0.100.0, 0.99.0), LEANLINK_BATCH_MATHLIB=0 (no Git and Mathlib: the tests of an
+# LEANLINK_BATCH_TYPETHEORY (0.102.0; also 0.101.0, 0.100.0, 0.99.0), LEANLINK_BATCH_MATHLIB=0 (no Git and Mathlib: the tests of an
 # installed Mathlib are then left out) and KERNEL_PODS (~/src/wolfram/kernel-pods).
 #
 #     bash batch_tests.sh inside File.wlt ...                      what the job runs
 set -uo pipefail
-typetheory_version=${LEANLINK_BATCH_TYPETHEORY:-0.101.0}
+typetheory_version=${LEANLINK_BATCH_TYPETHEORY:-0.102.0}
 typetheory=https://www.wolframcloud.com/obj/wolframinstitute/Paclets/WolframInstitute__TypeTheory-$typetheory_version.paclet
 case $typetheory_version in
 	0.99.0) typetheory_sha=d42900c02a1c79239b7953acd699b5740f2a1b3510190ce03b88e2c141a19533 ;;
 	0.100.0) typetheory_sha=f4e17f78bd98738415db22a17db077690d0848b66bf6632f3dc12fde78485717 ;;
 	0.101.0) typetheory_sha=000f4271d03814a26489390685e9ded7c50aeeffa198fd09b49ca627885be6b3 ;;
+	0.102.0) typetheory_sha=09b9b352b9a7de0825e6a317daff20ec03b3ef5c0e2974c62ebdae326b50a123 ;;
 	*) echo "batch_tests: no checksum here for TypeTheory $typetheory_version" >&2; exit 2 ;;
 esac
 
